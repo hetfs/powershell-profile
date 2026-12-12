@@ -276,21 +276,21 @@ function Install-WinGetPackage {
 # Id   - WinGet package identifier
 
 $Tools = @(
-    @{ Name = 'gsudo';    Cmd = 'gsudo';    Id = 'gerardog.gsudo' },
-    @{ Name = 'git';      Cmd = 'git';      Id = 'Git.Git' },
-    @{ Name = 'lazygit';  Cmd = 'lazygit';  Id = 'JesseDuffield.lazygit' },
-    @{ Name = 'Wget2';    Cmd = 'wget2';    Id = 'GNU.Wget2' },
-    @{ Name = 'curl';     Cmd = 'curl';     Id = 'cURL.cURL' },
-    @{ Name = 'tar';      Cmd = 'tar';      Id = 'GnuWin32.Tar' },
-    @{ Name = 'unzip';    Cmd = 'unzip';    Id = 'GnuWin32.UnZip' },
-    @{ Name = 'fzf';      Cmd = 'fzf';      Id = 'junegunn.fzf' },
-    @{ Name = 'bat';      Cmd = 'bat';      Id = 'sharkdp.bat' },
-    @{ Name = 'fd';       Cmd = 'fd';       Id = 'sharkdp.fd' },
-    @{ Name = 'rg';       Cmd = 'rg';       Id = 'BurntSushi.ripgrep.MSVC' },
-    @{ Name = 'delta';    Cmd = 'delta';    Id = 'dandavison.delta' },
-    @{ Name = 'eza';      Cmd = 'eza';      Id = 'eza-community.eza' },
-    @{ Name = 'zoxide';   Cmd = 'zoxide';   Id = 'ajeetdsouza.zoxide' },
-    @{ Name = 'starship'; Cmd = 'starship'; Id = 'Starship.Starship' }
+    @{ Name = 'gsudo';       Cmd = 'gsudo';    Id = 'gerardog.gsudo' },
+    @{ Name = 'git';         Cmd = 'git';      Id = 'Git.Git' },
+    @{ Name = 'lazygit';     Cmd = 'lazygit';  Id = 'JesseDuffield.lazygit' },
+    @{ Name = 'Wget2';       Cmd = 'wget2';    Id = 'GNU.Wget2' },
+    @{ Name = 'curl';        Cmd = 'curl';     Id = 'cURL.cURL' },
+    @{ Name = 'tar';         Cmd = 'tar';      Id = 'GnuWin32.Tar' },
+    @{ Name = 'GnuWin32';    Cmd = 'unzip';    Id = 'GnuWin32.UnZip' },
+    @{ Name = 'fzf';         Cmd = 'fzf';      Id = 'junegunn.fzf' },
+    @{ Name = 'bat';         Cmd = 'bat';      Id = 'sharkdp.bat' },
+    @{ Name = 'fd';          Cmd = 'fd';       Id = 'sharkdp.fd' },
+    @{ Name = 'rg';          Cmd = 'rg';       Id = 'BurntSushi.ripgrep.MSVC' },
+    @{ Name = 'delta';       Cmd = 'delta';    Id = 'dandavison.delta' },
+    @{ Name = 'eza';         Cmd = 'eza';      Id = 'eza-community.eza' },
+    @{ Name = 'zoxide';      Cmd = 'zoxide';   Id = 'ajeetdsouza.zoxide' },
+    @{ Name = 'starship';    Cmd = 'starship'; Id = 'Starship.Starship' }
 )
 
 
