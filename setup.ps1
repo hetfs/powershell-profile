@@ -222,7 +222,7 @@ function Install-Profile {
 # 5. WINGET PACKAGE MANAGEMENT
 # ============================================================================
 
-# Install a package using WinGet.
+# Install a package using WinGet.
 function Install-WinGetPackage {
     param(
         [Parameter(Mandatory)]
@@ -282,7 +282,6 @@ $Tools = @(
     @{ Name = 'Wget2';       Cmd = 'wget2';    Id = 'GNU.Wget2' },
     @{ Name = 'curl';        Cmd = 'curl';     Id = 'cURL.cURL' },
     @{ Name = 'tar';         Cmd = 'tar';      Id = 'GnuWin32.Tar' },
-    @{ Name = 'GnuWin32';    Cmd = 'unzip';    Id = 'GnuWin32.UnZip' },
     @{ Name = 'fzf';         Cmd = 'fzf';      Id = 'junegunn.fzf' },
     @{ Name = 'bat';         Cmd = 'bat';      Id = 'sharkdp.bat' },
     @{ Name = 'fd';          Cmd = 'fd';       Id = 'sharkdp.fd' },
