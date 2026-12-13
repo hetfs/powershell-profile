@@ -1,14 +1,44 @@
-# =======================================================
-# Bat + Catppuccin Setup (Delta optional skipped)
+#Requires -Version 7.0
+
+# ============================================================
+# Bat + Catppuccin Setup
+# Delta optional, with less fallback
 # Windows-first, CI-safe, idempotent
-# =======================================================
+# ============================================================
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# -------------------------------------------------------
-# UI Helpers
-# -------------------------------------------------------
+
+# ------------------------------------------------------------
+# 1. CONFIGURATION
+# ------------------------------------------------------------
+
+$BatPackageId = 'sharkdp.bat'
+
+$BatRepositoryUrl = 'https://github.com/sharkdp/bat'
+$BatReleaseUrl = 'https://github.com/sharkdp/bat/releases'
+
+$CatppuccinThemeUrl = (
+    'https://github.com/catppuccin/bat/raw/main/themes/Catppuccin%20Mocha.tmTheme'
+)
+
+$BatConfigDirectory = Join-Path $HOME '.config\bat'
+$BatThemesDirectory = Join-Path $BatConfigDirectory 'themes'
+
+$BatConfigFile = Join-Path $BatConfigDirectory 'config'
+
+$BatThemeName = 'Catppuccin Mocha'
+$BatThemeFile = Join-Path $BatThemesDirectory "$BatThemeName.tmTheme"
+
+$ProfileStartMarker = '# ===== BEGIN BAT_THEME CONFIGURATION ====='
+$ProfileEndMarker = '# ===== END BAT_THEME CONFIGURATION ====='
+
+
+# ------------------------------------------------------------
+# 2. UI HELPERS
+# ------------------------------------------------------------
+
 $Colors = @{
     Info    = 'Cyan'
     Success = 'Green'
@@ -17,145 +47,267 @@ $Colors = @{
 }
 
 function Write-Status {
+    [CmdletBinding()]
     param(
+        [Parameter(Mandatory)]
         [string]$Message,
-        [ValidateSet('Info','Success','Warning','Error')]
+
+        [ValidateSet('Info', 'Success', 'Warning', 'Error')]
         [string]$Type = 'Info'
     )
-    $icon = @{
+
+    $Icons = @{
         Info    = '•'
         Success = '✓'
         Warning = '⚠'
         Error   = '✗'
-    }[$Type]
+    }
 
-    Write-Host "$icon $Message" -ForegroundColor $Colors[$Type]
+    Write-Host (
+        '{0} {1}' -f $Icons[$Type], $Message
+    ) -ForegroundColor $Colors[$Type]
 }
+
 
 function Test-Command {
-    param([string]$Name)
-    return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    return [bool](
+        Get-Command $Name -ErrorAction SilentlyContinue
+    )
 }
 
-# -------------------------------------------------------
-# Bat Helpers
-# -------------------------------------------------------
-function Install-Bat {
-    Write-Status "Installing bat..." -Type Info
 
-    if (Test-Command winget) {
-        winget install --id sharkdp.bat --source winget `
-            --accept-package-agreements --accept-source-agreements --silent
-        return
+# ------------------------------------------------------------
+# 3. BAT INSTALLATION
+# ------------------------------------------------------------
+
+function Install-Bat {
+    [CmdletBinding()]
+    param()
+
+    Write-Status 'Installing bat...' -Type Info
+
+    if (-not (Test-Command 'winget')) {
+        throw @"
+No supported package manager was found.
+
+Install bat manually:
+$BatReleaseUrl
+"@
     }
 
-    throw "No supported package manager found. Please install bat manually: https://github.com/sharkdp/bat/releases"
+    & winget install `
+        --id $BatPackageId `
+        --source winget `
+        --accept-package-agreements `
+        --accept-source-agreements `
+        --silent
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "winget installation failed with exit code $LASTEXITCODE."
+    }
+
+    Write-Status 'Bat installation completed.' -Type Success
 }
+
 
 function Find-BatExecutable {
-    # First, try current PATH
-    $cmd = Get-Command bat.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    [CmdletBinding()]
+    param()
 
-    # Fallback to default WindowsApps install location
-    $defaultPath = "$env:LOCALAPPDATA\Microsoft\WindowsApps\bat.exe"
-    if (Test-Path $defaultPath) {
-        if ($env:PATH -notlike "*$env:LOCALAPPDATA\Microsoft\WindowsApps*") {
-            $env:PATH = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:PATH"
-        }
-        return $defaultPath
+    # Check the current PATH.
+    $Command = Get-Command `
+        'bat.exe' `
+        -CommandType Application `
+        -ErrorAction SilentlyContinue
+
+    if ($Command) {
+        return $Command.Source
     }
 
-    throw "bat.exe was installed but could not be located. Restart PowerShell to refresh PATH."
+    # Check the default WindowsApps installation location.
+    $DefaultPath = Join-Path `
+        $env:LOCALAPPDATA `
+        'Microsoft\WindowsApps\bat.exe'
+
+    if (Test-Path -LiteralPath $DefaultPath -PathType Leaf) {
+        $WindowsAppsDirectory = Split-Path $DefaultPath -Parent
+        $PathEntries = $env:PATH -split ';'
+
+        if ($WindowsAppsDirectory -notin $PathEntries) {
+            $env:PATH = "$WindowsAppsDirectory;$env:PATH"
+        }
+
+        return $DefaultPath
+    }
+
+    throw @"
+bat.exe was installed but could not be located.
+
+Restart PowerShell to refresh PATH, then run this script again.
+"@
 }
+
+
+# ------------------------------------------------------------
+# 4. BAT CONFIGURATION DIRECTORY
+# ------------------------------------------------------------
 
 function Get-BatConfigDir {
-    param([string]$BatCmd)
-    # Use custom config directory
-    $BAT_CONFIG_DIR = Resolve-Path "~/.config/bat" -ErrorAction SilentlyContinue
-    if (-not $BAT_CONFIG_DIR) {
-        $BAT_CONFIG_DIR = Join-Path $HOME ".config\bat"
-        New-Item -ItemType Directory -Force -Path $BAT_CONFIG_DIR | Out-Null
+    [CmdletBinding()]
+    param()
+
+    if (-not (Test-Path -LiteralPath $BatConfigDirectory -PathType Container)) {
+        New-Item `
+            -ItemType Directory `
+            -Path $BatConfigDirectory `
+            -Force |
+            Out-Null
     }
-    return $BAT_CONFIG_DIR
+
+    return $BatConfigDirectory
 }
+
+
+# ------------------------------------------------------------
+# 5. CATPPUCCIN MOCHA THEME
+# ------------------------------------------------------------
 
 function Install-CatppuccinTheme {
-    param([string]$BatCmd)
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$BatCmd
+    )
 
-    Write-Status "Installing Catppuccin Mocha theme..." -Type Info
+    Write-Status 'Installing Catppuccin Mocha theme...' -Type Info
 
-    $themesDir = Join-Path (Get-BatConfigDir $BatCmd) 'themes'
-    if (-not (Test-Path $themesDir)) {
-        New-Item -ItemType Directory -Force -Path $themesDir | Out-Null
-    }
+    $ConfigDirectory = Get-BatConfigDir
 
-    $themeFile = Join-Path $themesDir "Catppuccin Mocha.tmTheme"
-    if (-not (Test-Path $themeFile)) {
-        $url = "https://github.com/catppuccin/bat/raw/main/themes/Catppuccin%20Mocha.tmTheme"
-        try {
-            Invoke-WebRequest -Uri $url -OutFile $themeFile -ErrorAction Stop
-            Write-Status "Catppuccin Mocha theme installed" -Type Success
-        }
-        catch {
-            Write-Status "Failed to download Catppuccin Mocha theme: $($_.Exception.Message)" -Type Error
-        }
+    New-Item `
+        -ItemType Directory `
+        -Path $BatThemesDirectory `
+        -Force |
+        Out-Null
+
+    if (Test-Path -LiteralPath $BatThemeFile -PathType Leaf) {
+        Write-Status 'Catppuccin Mocha theme already exists.' -Type Info
     }
     else {
-        Write-Status "Catppuccin Mocha theme already exists" -Type Info
+        try {
+            Invoke-WebRequest `
+                -Uri $CatppuccinThemeUrl `
+                -OutFile $BatThemeFile `
+                -ErrorAction Stop
+
+            if (
+                -not (Test-Path -LiteralPath $BatThemeFile -PathType Leaf) -or
+                (Get-Item -LiteralPath $BatThemeFile).Length -eq 0
+            ) {
+                throw 'The theme download did not produce a valid file.'
+            }
+
+            Write-Status 'Catppuccin Mocha theme installed.' -Type Success
+        }
+        catch {
+            throw (
+                'Failed to download Catppuccin Mocha theme: {0}' `
+                    -f $_.Exception.Message
+            )
+        }
     }
 
-    # Build bat cache
-    & $BatCmd cache --build | Out-Null
-    Write-Status "Bat cache built successfully" -Type Success
+    # Build the bat theme cache.
+    & $BatCmd cache --build
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Bat theme cache generation failed with exit code $LASTEXITCODE."
+    }
+
+    Write-Status 'Bat theme cache built successfully.' -Type Success
 }
 
+
+# ------------------------------------------------------------
+# 6. BAT CONFIGURATION FILE
+# ------------------------------------------------------------
+
 function Configure-Bat {
-    param([string]$BatCmd)
+    [CmdletBinding()]
+    param()
 
-    $configDir  = Get-BatConfigDir $BatCmd
-    $configFile = Join-Path $configDir 'config'
+    $ConfigDirectory = Get-BatConfigDir
 
-@"
-# =======================================================
-# bat configuration file for Windows
-# Generated $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-# Repository: https://github.com/sharkdp/bat
-# Documentation: https://github.com/sharkdp/bat#configuration-file
-# Catppuccin theme: Catppuccin Mocha
-# =======================================================
+    # Select Delta when installed; otherwise use less.
+    $DeltaCommand = Get-Command `
+        delta `
+        -CommandType Application `
+        -ErrorAction SilentlyContinue
 
-# ──────────────────────────────────────────────────────
+    if ($DeltaCommand) {
+        $BatPager = 'delta'
+
+        Write-Status 'Delta detected. Using Delta as the bat pager.' -Type Success
+    }
+    else {
+        $BatPager = 'less'
+
+        Write-Status 'Delta not found. Using less as the bat pager.' -Type Warning
+    }
+
+    $Configuration = @"
+# ============================================================
+# bat configuration file
+# Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+# Repository: $BatRepositoryUrl
+# Documentation: $BatRepositoryUrl#configuration-file
+# Theme: $BatThemeName
+# ============================================================
+
+
+# ------------------------------------------------------------
 # Core Behavior
-# ──────────────────────────────────────────────────────
+# ------------------------------------------------------------
+
 --paging=always
---pager="delta"
+--pager="$BatPager"
 --color=always
 --strip-ansi=auto
 
-# ──────────────────────────────────────────────────────
+
+# ------------------------------------------------------------
 # Git Integration
-# ──────────────────────────────────────────────────────
+# ------------------------------------------------------------
+
 --diff-context=3
 
-# ──────────────────────────────────────────────────────
+
+# ------------------------------------------------------------
 # Display Style
-# ──────────────────────────────────────────────────────
+# ------------------------------------------------------------
+
 --style=numbers,changes,header,grid
 --wrap=auto
 
-# ──────────────────────────────────────────────────────
-# Theme
-# ──────────────────────────────────────────────────────
-# Controlled via BAT_THEME environment variable
-# =======================================================
-# Only Catppuccin Mocha is supported
-# Set in PowerShell profile:
-# $env:BAT_THEME = "Catppuccin Mocha"
 
-# ──────────────────────────────────────────────────────
+# ------------------------------------------------------------
+# Theme
+# ------------------------------------------------------------
+
+# Controlled through the BAT_THEME environment variable.
+# Set in the PowerShell profile:
+`$env:BAT_THEME = "$BatThemeName"
+
+
+# ------------------------------------------------------------
 # Syntax Mapping
-# ──────────────────────────────────────────────────────
+# ------------------------------------------------------------
+
 --map-syntax ".ignore:Git Ignore"
 --map-syntax "*.conf:INI"
 --map-syntax "*.env:INI"
@@ -163,56 +315,147 @@ function Configure-Bat {
 --map-syntax "Jenkinsfile*:Groovy"
 --map-syntax "Makefile:Makefile"
 --map-syntax "*.mk:Makefile"
-"@ | Set-Content -Encoding UTF8 -Path $configFile
+"@
 
-    Write-Status "Bat configuration written to $configFile" -Type Success
+    Set-Content `
+        -LiteralPath $BatConfigFile `
+        -Value $Configuration `
+        -Encoding utf8
+
+    Write-Status "Bat configuration written to $BatConfigFile." -Type Success
 }
+
+
+# ------------------------------------------------------------
+# 7. POWERSHELL PROFILE CONFIGURATION
+# ------------------------------------------------------------
 
 function Configure-PowerShellProfile {
-    Write-Status "Configuring PowerShell profile..." -Type Info
+    [CmdletBinding()]
+    param()
 
-    if (-not (Test-Path $PROFILE)) {
-        New-Item -ItemType File -Path $PROFILE -Force | Out-Null
+    Write-Status 'Configuring PowerShell profile...' -Type Info
+
+    $ProfileDirectory = Split-Path $PROFILE -Parent
+
+    if (-not (Test-Path -LiteralPath $ProfileDirectory -PathType Container)) {
+        New-Item `
+            -ItemType Directory `
+            -Path $ProfileDirectory `
+            -Force |
+            Out-Null
     }
 
-    $content = Get-Content $PROFILE -Raw
-    if ($content -match 'BAT_THEME') { return }
+    if (-not (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
+        New-Item `
+            -ItemType File `
+            -Path $PROFILE `
+            -Force |
+            Out-Null
+    }
 
-@"
-# ===== BEGIN BAT_THEME CONFIGURATION =====
-# Bat theme environment
-`$env:BAT_THEME = "Catppuccin Mocha"
-Set-Alias cat 'bat'
-# ===== END BAT_THEME CONFIGURATION =====
-"@ | Add-Content $PROFILE
+    [string]$ProfileContent = Get-Content `
+        -LiteralPath $PROFILE `
+        -Raw
 
-    Write-Status "BAT_THEME variable added to PowerShell profile" -Type Success
+    $HasStartMarker = $ProfileContent.Contains($ProfileStartMarker)
+    $HasEndMarker = $ProfileContent.Contains($ProfileEndMarker)
+
+    # Detect incomplete or corrupted managed blocks.
+    if ($HasStartMarker -xor $HasEndMarker) {
+        throw @"
+The bat configuration in the PowerShell profile has incomplete markers.
+
+Review the profile manually:
+$PROFILE
+"@
+    }
+
+    # Remove the previous managed block before updating it.
+    if ($HasStartMarker -and $HasEndMarker) {
+        $StartIndex = $ProfileContent.IndexOf($ProfileStartMarker)
+        $EndIndex = $ProfileContent.IndexOf($ProfileEndMarker)
+
+        if ($EndIndex -lt $StartIndex) {
+            throw 'The bat profile configuration markers are incorrectly ordered.'
+        }
+
+        $EndIndex += $ProfileEndMarker.Length
+
+        $BeforeBlock = $ProfileContent.Substring(0, $StartIndex)
+        $AfterBlock = $ProfileContent.Substring($EndIndex)
+
+        $ProfileContent = $BeforeBlock + $AfterBlock
+    }
+
+    $ProfileConfiguration = @"
+
+$ProfileStartMarker
+# Bat theme environment.
+`$env:BAT_THEME = '$BatThemeName'
+
+# Use bat as the cat replacement.
+Set-Alias cat bat
+$ProfileEndMarker
+"@
+
+    $UpdatedProfileContent = $ProfileContent.TrimEnd() + $ProfileConfiguration
+
+    Set-Content `
+        -LiteralPath $PROFILE `
+        -Value $UpdatedProfileContent `
+        -Encoding utf8
+
+    Write-Status 'Bat configuration added to PowerShell profile.' -Type Success
 }
 
-# -------------------------------------------------------
-# Execution
-# -------------------------------------------------------
-Write-Host "`n============================================================" -ForegroundColor Cyan
-Write-Host " bat + Catppuccin setup" -ForegroundColor Cyan
-Write-Host "============================================================`n" -ForegroundColor Cyan
+
+# ------------------------------------------------------------
+# 8. EXECUTION
+# ------------------------------------------------------------
+
+Write-Host ''
+Write-Host '============================================================' -ForegroundColor Cyan
+Write-Host ' Bat + Catppuccin Setup' -ForegroundColor Cyan
+Write-Host '============================================================' -ForegroundColor Cyan
+Write-Host ''
 
 try {
-    # Install bat if missing
-    if (-not (Test-Command bat)) {
+    # Install bat if its executable is unavailable.
+    $ExistingBat = Get-Command `
+        'bat.exe' `
+        -CommandType Application `
+        -ErrorAction SilentlyContinue
+
+    if (-not $ExistingBat) {
         Install-Bat
     }
+    else {
+        Write-Status 'Bat is already available.' -Type Info
+    }
 
-    $batCmd = Find-BatExecutable
+    # Locate the executable.
+    $BatCmd = Find-BatExecutable
 
-    # Install theme and configure bat
-    Install-CatppuccinTheme -BatCmd $batCmd
-    Configure-Bat -BatCmd $batCmd
+    Write-Status "Using bat executable: $BatCmd" -Type Info
+
+    # Install theme and configure bat.
+    Install-CatppuccinTheme -BatCmd $BatCmd
+
+    Configure-Bat
+
     Configure-PowerShellProfile
 
-    Write-Status "Setup complete!" -Type Success
-    Write-Host "Restart PowerShell or run: . `$PROFILE" -ForegroundColor Yellow
+    Write-Host ''
+    Write-Status 'Bat + Catppuccin setup completed successfully.' -Type Success
+
+    Write-Host ''
+    Write-Host 'Restart PowerShell or run:' -ForegroundColor Yellow
+    Write-Host '. $PROFILE' -ForegroundColor Yellow
 }
 catch {
+    Write-Host ''
     Write-Status $_.Exception.Message -Type Error
+
     exit 1
 }

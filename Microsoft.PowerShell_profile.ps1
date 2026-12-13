@@ -1180,3 +1180,23 @@ if ($showHelpOnLaunch) {
 elseif ($isInteractiveShell) {
     Write-Host "Use 'Show-Help' to display help" -ForegroundColor Yellow
 }
+
+# ============================================================
+# PERSONAL CUSTOMIZATION
+# ============================================================
+#
+# Do not edit Microsoft.PowerShell_profile.ps1 directly.
+# This file is maintained and updated by the repository.
+#
+# Add personal customizations using either method:
+#
+# 1. Run Edit-Profile or ep to edit your all-hosts profile.
+#
+# 2. Create HETFScustom.ps1 beside Microsoft.PowerShell_profile.ps1.
+#    This file is loaded before the profile processes override
+#    variables and functions.
+#
+# Keep personal customizations separate from repository-managed
+# configuration to avoid losing changes during updates.
+#
+# ============================================================}

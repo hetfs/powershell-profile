@@ -282,6 +282,7 @@ $Tools = @(
     @{ Name = 'Wget2';       Cmd = 'wget2';    Id = 'GNU.Wget2' },
     @{ Name = 'curl';        Cmd = 'curl';     Id = 'cURL.cURL' },
     @{ Name = 'tar';         Cmd = 'tar';      Id = 'GnuWin32.Tar' },
+    @{ Name = 'less';        Cmd = 'less';     Id = 'jftuga.less' },
     @{ Name = 'fzf';         Cmd = 'fzf';      Id = 'junegunn.fzf' },
     @{ Name = 'bat';         Cmd = 'bat';      Id = 'sharkdp.bat' },
     @{ Name = 'fd';          Cmd = 'fd';       Id = 'sharkdp.fd' },
@@ -291,7 +292,6 @@ $Tools = @(
     @{ Name = 'zoxide';      Cmd = 'zoxide';   Id = 'ajeetdsouza.zoxide' },
     @{ Name = 'starship';    Cmd = 'starship'; Id = 'Starship.Starship' }
 )
-
 
 # ============================================================================
 # 7. DEVELOPER TOOL INSTALLATION

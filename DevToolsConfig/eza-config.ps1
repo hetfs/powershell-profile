@@ -1,202 +1,443 @@
-# =======================================================
+#Requires -Version 7.0
+
+# ============================================================
 # PowerShell eza Setup with Catppuccin Mocha Theme
 # Author: Fredaw Lomdo
 # Repository: https://github.com/hetfs/powershell-profile
-# =======================================================
+# Windows-first, idempotent
+# ============================================================
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# ----------------------
-# Helpers
-# ----------------------
+
+# ------------------------------------------------------------
+# 1. CONFIGURATION
+# ------------------------------------------------------------
+
+$EzaPackageId = 'eza-community.eza'
+
+$EzaRepositoryUrl = 'https://github.com/eza-community/eza'
+$EzaReleaseUrl = 'https://github.com/eza-community/eza/releases'
+
+$EzaConfigDir = Join-Path $HOME '.config\eza'
+$ThemeFile = Join-Path $EzaConfigDir 'theme.yml'
+
+$ProfileStartMarker = '# ===== BEGIN EZA CONFIGURATION ====='
+$ProfileEndMarker = '# ===== END EZA CONFIGURATION ====='
+
+
+# ------------------------------------------------------------
+# 2. HELPERS
+# ------------------------------------------------------------
+
 function Write-Status {
+    [CmdletBinding()]
     param(
+        [Parameter(Mandatory)]
         [string]$Message,
+
+        [ValidateSet('White', 'Cyan', 'Green', 'Yellow', 'Red', 'Magenta')]
         [string]$Color = 'White'
     )
+
     Write-Host $Message -ForegroundColor $Color
 }
 
+
 function Test-Command {
-    param([string]$Name)
-    [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    return [bool](
+        Get-Command $Name -ErrorAction SilentlyContinue
+    )
 }
 
-# ----------------------
-# Install / Upgrade eza
-# ----------------------
-Write-Status 'Checking for eza installation...' Cyan
 
-if (-not (Test-Command 'eza')) {
-    Write-Status 'Installing eza via winget...' Cyan
+function Find-EzaExecutable {
+    [CmdletBinding()]
+    param()
 
-    winget install --id eza-community.eza `
-        --silent `
-        --accept-package-agreements `
-        --accept-source-agreements `
-        -e
+    $Command = Get-Command `
+        'eza.exe' `
+        -CommandType Application `
+        -ErrorAction SilentlyContinue
 
-    if (-not (Test-Command 'eza')) {
-        Write-Status '✗ Failed to install eza' Red
-        exit 1
+    if ($Command) {
+        return $Command.Source
     }
 
-    Write-Status '✓ eza installed successfully' Green
-} else {
-    Write-Status '✓ eza already installed' Green
+    # Check the default WindowsApps installation location.
+    $DefaultPath = Join-Path `
+        $env:LOCALAPPDATA `
+        'Microsoft\WindowsApps\eza.exe'
 
-    winget upgrade --id eza-community.eza `
-        --silent `
-        --accept-package-agreements `
-        --accept-source-agreements `
-        | Out-Null
+    if (Test-Path -LiteralPath $DefaultPath -PathType Leaf) {
+        $WindowsAppsDirectory = Split-Path $DefaultPath -Parent
+        $PathEntries = $env:PATH -split ';'
+
+        if ($WindowsAppsDirectory -notin $PathEntries) {
+            $env:PATH = "$WindowsAppsDirectory;$env:PATH"
+        }
+
+        return $DefaultPath
+    }
+
+    throw @"
+eza.exe could not be located.
+
+Restart PowerShell to refresh PATH, then run this script again.
+
+If eza is not installed, install it from:
+$EzaReleaseUrl
+"@
 }
 
-# ----------------------
-# Configuration paths
-# ----------------------
-$EzaConfigDir = "$env:USERPROFILE\.config\eza"
-$ThemeFile    = Join-Path $EzaConfigDir 'theme.yml'
 
-if (-not (Test-Path $EzaConfigDir)) {
-    New-Item -ItemType Directory -Path $EzaConfigDir -Force | Out-Null
-    Write-Status "Created config directory: $EzaConfigDir" Green
+# ------------------------------------------------------------
+# 3. INSTALL / UPGRADE EZA
+# ------------------------------------------------------------
+
+function Install-Eza {
+    [CmdletBinding()]
+    param()
+
+    Write-Status 'Checking for eza installation...' Cyan
+
+    if (-not (Test-Command 'winget')) {
+        throw @"
+WinGet was not found.
+
+Install eza manually:
+$EzaReleaseUrl
+"@
+    }
+
+    $EzaCommand = Get-Command `
+        'eza.exe' `
+        -CommandType Application `
+        -ErrorAction SilentlyContinue
+
+    if (-not $EzaCommand) {
+        Write-Status 'Installing eza via WinGet...' Cyan
+
+        & winget install `
+            --id $EzaPackageId `
+            --exact `
+            --source winget `
+            --silent `
+            --accept-package-agreements `
+            --accept-source-agreements
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "eza installation failed with exit code $LASTEXITCODE."
+        }
+
+        Write-Status 'eza installation completed.' Green
+    }
+    else {
+        Write-Status 'eza is already installed.' Green
+
+        Write-Status 'Checking for eza updates...' Cyan
+
+        & winget upgrade `
+            --id $EzaPackageId `
+            --exact `
+            --source winget `
+            --silent `
+            --accept-package-agreements `
+            --accept-source-agreements
+
+        if ($LASTEXITCODE -ne 0) {
+            Write-Status (
+                "WinGet upgrade returned exit code $LASTEXITCODE. " +
+                'The existing eza installation will be retained.'
+            ) Yellow
+        }
+        else {
+            Write-Status 'eza upgrade check completed.' Green
+        }
+    }
 }
 
-# ----------------------
-# Catppuccin Mocha theme (FULL OFFICIAL)
-# ----------------------
-Write-Status 'Installing Catppuccin Mocha theme...' Cyan
 
-@"
+# ------------------------------------------------------------
+# 4. CONFIGURATION DIRECTORY
+# ------------------------------------------------------------
+
+function Initialize-EzaConfigDirectory {
+    [CmdletBinding()]
+    param()
+
+    if (
+        -not (
+            Test-Path `
+                -LiteralPath $EzaConfigDir `
+                -PathType Container
+        )
+    ) {
+        New-Item `
+            -ItemType Directory `
+            -Path $EzaConfigDir `
+            -Force |
+            Out-Null
+
+        Write-Status "Created configuration directory: $EzaConfigDir" Green
+    }
+    else {
+        Write-Status "Configuration directory exists: $EzaConfigDir" Cyan
+    }
+}
+
+
+# ------------------------------------------------------------
+# 5. CATPPUCCIN MOCHA THEME
+# ------------------------------------------------------------
+
+function Install-CatppuccinTheme {
+    [CmdletBinding()]
+    param()
+
+    Write-Status 'Installing Catppuccin Mocha theme...' Cyan
+
+    $ThemeConfiguration = @'
 colourful: true
 
 filekinds:
-  normal: {foreground: "#BAC2DE"}
-  directory: {foreground: "#89B4FA"}
-  symlink: {foreground: "#89DCEB"}
-  pipe: {foreground: "#7F849C"}
-  block_device: {foreground: "#EBA0AC"}
-  char_device: {foreground: "#EBA0AC"}
-  socket: {foreground: "#585B70"}
-  special: {foreground: "#CBA6F7"}
-  executable: {foreground: "#A6E3A1"}
-  mount_point: {foreground: "#74C7EC"}
+  normal: {foreground: "#cdd6f4"}
+  directory: {foreground: "#89b4fa"}
+  symlink: {foreground: "#89b4fa"}
+  pipe: {foreground: "#bac2de"}
+  block_device: {foreground: "#eba0ac"}
+  char_device: {foreground: "#eba0ac"}
+  socket: {foreground: "#bac2de"}
+  special: {foreground: "#cba6f7"}
+  executable: {foreground: "#a6e3a1"}
+  mount_point: {foreground: "#94e2d5"}
 
 perms:
-  user_read: {foreground: "#CDD6F4"}
-  user_write: {foreground: "#F9E2AF"}
-  user_execute_file: {foreground: "#A6E3A1"}
-  user_execute_other: {foreground: "#A6E3A1"}
-  group_read: {foreground: "#BAC2DE"}
-  group_write: {foreground: "#F9E2AF"}
-  group_execute: {foreground: "#A6E3A1"}
-  other_read: {foreground: "#A6ADC8"}
-  other_write: {foreground: "#F9E2AF"}
-  other_execute: {foreground: "#A6E3A1"}
-  special_user_file: {foreground: "#CBA6F7"}
-  special_other: {foreground: "#585B70"}
-  attribute: {foreground: "#A6ADC8"}
+  user_read: {foreground: "#f38ba8", is_bold: true}
+  user_write: {foreground: "#f9e2af", is_bold: true}
+  user_execute_file: {foreground: "#a6e3a1", is_bold: true}
+  user_execute_other: {foreground: "#a6e3a1", is_bold: true}
+  group_read: {foreground: "#f38ba8"}
+  group_write: {foreground: "#f9e2af"}
+  group_execute: {foreground: "#a6e3a1"}
+  other_read: {foreground: "#f38ba8"}
+  other_write: {foreground: "#f9e2af"}
+  other_execute: {foreground: "#a6e3a1"}
+  special_user_file: {foreground: "#cba6f7"}
+  special_other: {foreground: "#7f849c"}
+  attribute: {foreground: "#9399b2"}
 
 size:
-  major: {foreground: "#A6ADC8"}
-  minor: {foreground: "#89DCEB"}
-  number_byte: {foreground: "#CDD6F4"}
-  number_kilo: {foreground: "#BAC2DE"}
-  number_mega: {foreground: "#89B4FA"}
-  number_giga: {foreground: "#CBA6F7"}
-  number_huge: {foreground: "#CBA6F7"}
-  unit_byte: {foreground: "#A6ADC8"}
-  unit_kilo: {foreground: "#89B4FA"}
-  unit_mega: {foreground: "#CBA6F7"}
-  unit_giga: {foreground: "#CBA6F7"}
-  unit_huge: {foreground: "#74C7EC"}
+  major: {foreground: "#a6adc8"}
+  minor: {foreground: "#89dceb"}
+  number_byte: {foreground: "#bac2de"}
+  number_kilo: {foreground: "#a6adc8"}
+  number_mega: {foreground: "#89b4fa"}
+  number_giga: {foreground: "#cba6f7"}
+  number_huge: {foreground: "#cba6f7"}
+  unit_byte: {foreground: "#a6adc8"}
+  unit_kilo: {foreground: "#89dceb"}
+  unit_mega: {foreground: "#cba6f7"}
+  unit_giga: {foreground: "#cba6f7"}
+  unit_huge: {foreground: "#94e2d5"}
 
 users:
-  user_you: {foreground: "#CDD6F4"}
-  user_root: {foreground: "#F38BA8"}
-  user_other: {foreground: "#CBA6F7"}
-  group_yours: {foreground: "#BAC2DE"}
-  group_other: {foreground: "#7F849C"}
-  group_root: {foreground: "#F38BA8"}
+  user_you: {foreground: "#cdd6f4"}
+  user_root: {foreground: "#f38ba8"}
+  user_other: {foreground: "#eba0ac"}
+  group_yours: {foreground: "#a6adc8"}
+  group_other: {foreground: "#9399b2"}
+  group_root: {foreground: "#f38ba8"}
 
 links:
-  normal: {foreground: "#89DCEB"}
-  multi_link_file: {foreground: "#74C7EC"}
+  normal: {foreground: "#89b4fa"}
+  multi_link_file: {foreground: "#89b4fa"}
 
 git:
-  new: {foreground: "#A6E3A1"}
-  modified: {foreground: "#F9E2AF"}
-  deleted: {foreground: "#F38BA8"}
-  renamed: {foreground: "#94E2D5"}
-  typechange: {foreground: "#F5C2E7"}
-  ignored: {foreground: "#7F849C"}
-  conflicted: {foreground: "#EBA0AC"}
+  new: {foreground: "#a6e3a1"}
+  modified: {foreground: "#f9e2af"}
+  deleted: {foreground: "#eba0ac"}
+  renamed: {foreground: "#94e2d5"}
+  typechange: {foreground: "#f5c2e7"}
+  ignored: {foreground: "#7f849c"}
+  conflicted: {foreground: "#fab387"}
 
 git_repo:
-  branch_main: {foreground: "#CDD6F4"}
-  branch_other: {foreground: "#CBA6F7"}
-  git_clean: {foreground: "#A6E3A1"}
-  git_dirty: {foreground: "#F38BA8"}
+  branch_main: {foreground: "#a6adc8"}
+  branch_other: {foreground: "#cba6f7"}
+  git_clean: {foreground: "#a6e3a1"}
+  git_dirty: {foreground: "#eba0ac"}
 
 security_context:
-  colon: {foreground: "#7F849C"}
-  user: {foreground: "#BAC2DE"}
-  role: {foreground: "#CBA6F7"}
-  typ: {foreground: "#585B70"}
-  range: {foreground: "#CBA6F7"}
+  colon: {foreground: "#6c7086"}
+  user: {foreground: "#7f849c"}
+  role: {foreground: "#cba6f7"}
+  typ: {foreground: "#585b70"}
+  range: {foreground: "#cba6f7"}
 
 file_type:
-  image: {foreground: "#F9E2AF"}
-  video: {foreground: "#F38BA8"}
-  music: {foreground: "#A6E3A1"}
-  lossless: {foreground: "#94E2D5"}
-  crypto: {foreground: "#585B70"}
-  document: {foreground: "#CDD6F4"}
-  compressed: {foreground: "#F5C2E7"}
-  temp: {foreground: "#EBA0AC"}
-  compiled: {foreground: "#74C7EC"}
-  build: {foreground: "#585B70"}
-  source: {foreground: "#89B4FA"}
+  image: {foreground: "#f9e2af"}
+  video: {foreground: "#f38ba8"}
+  music: {foreground: "#a6e3a1"}
+  lossless: {foreground: "#94e2d5"}
+  crypto: {foreground: "#7f849c"}
+  document: {foreground: "#cdd6f4"}
+  compressed: {foreground: "#f5c2e7"}
+  temp: {foreground: "#eba0ac"}
+  compiled: {foreground: "#74c7ec"}
+  source: {foreground: "#89b4fa"}
 
-punctuation: {foreground: "#7F849C"}
-date: {foreground: "#F9E2AF"}
-inode: {foreground: "#A6ADC8"}
-blocks: {foreground: "#9399B2"}
-header: {foreground: "#CDD6F4"}
-octal: {foreground: "#94E2D5"}
-flags: {foreground: "#CBA6F7"}
+punctuation: {foreground: "#6c7086"}
+date: {foreground: "#f9e2af"}
+inode: {foreground: "#a6adc8"}
+blocks: {foreground: "#6c7086"}
+header: {foreground: "#cdd6f4"}
+octal: {foreground: "#94e2d5"}
+flags: {foreground: "#cba6f7"}
 
-symlink_path: {foreground: "#89DCEB"}
-control_char: {foreground: "#74C7EC"}
-broken_symlink: {foreground: "#F38BA8"}
-broken_path_overlay: {foreground: "#585B70"}
-"@ | Out-File -Encoding UTF8 -FilePath $ThemeFile -Force
+symlink_path: {foreground: "#89dceb"}
+control_char: {foreground: "#74c7ec"}
+broken_symlink: {foreground: "#f38ba8"}
+broken_path_overlay: {foreground: "#585b70"}
+'@
 
-Write-Status "✓ Theme saved to $ThemeFile" Green
+    Set-Content `
+        -LiteralPath $ThemeFile `
+        -Value $ThemeConfiguration `
+        -Encoding utf8
 
-# ----------------------
-# PowerShell profile
-# ----------------------
-$EzaProfileBlock = @'
+    if (
+        -not (Test-Path -LiteralPath $ThemeFile -PathType Leaf) -or
+        (Get-Item -LiteralPath $ThemeFile).Length -eq 0
+    ) {
+        throw 'Catppuccin Mocha theme file was not created successfully.'
+    }
+
+    Write-Status "Catppuccin Mocha theme saved to: $ThemeFile" Green
+}
+
+
+# ------------------------------------------------------------
+# 6. POWERSHELL PROFILE CONFIGURATION
+# ------------------------------------------------------------
+
+function Configure-PowerShellProfile {
+    [CmdletBinding()]
+    param()
+
+    Write-Status 'Configuring PowerShell profile...' Cyan
+
+    $ProfileDirectory = Split-Path $PROFILE -Parent
+
+    if (
+        -not (
+            Test-Path `
+                -LiteralPath $ProfileDirectory `
+                -PathType Container
+        )
+    ) {
+        New-Item `
+            -ItemType Directory `
+            -Path $ProfileDirectory `
+            -Force |
+            Out-Null
+    }
+
+    if (-not (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
+        New-Item `
+            -ItemType File `
+            -Path $PROFILE `
+            -Force |
+            Out-Null
+    }
+
+    [string]$ProfileContent = Get-Content `
+        -LiteralPath $PROFILE `
+        -Raw
+
+    $HasStartMarker = $ProfileContent.Contains($ProfileStartMarker)
+    $HasEndMarker = $ProfileContent.Contains($ProfileEndMarker)
+
+    if ($HasStartMarker -xor $HasEndMarker) {
+        throw @"
+The eza configuration in the PowerShell profile has incomplete markers.
+
+Review the profile manually:
+$PROFILE
+"@
+    }
+
+    # Remove the existing managed block before updating it.
+    if ($HasStartMarker -and $HasEndMarker) {
+        $StartIndex = $ProfileContent.IndexOf($ProfileStartMarker)
+        $EndIndex = $ProfileContent.IndexOf($ProfileEndMarker)
+
+        if ($EndIndex -lt $StartIndex) {
+            throw 'The eza profile configuration markers are incorrectly ordered.'
+        }
+
+        $EndIndex += $ProfileEndMarker.Length
+
+        $BeforeBlock = $ProfileContent.Substring(0, $StartIndex)
+        $AfterBlock = $ProfileContent.Substring($EndIndex)
+
+        $ProfileContent = $BeforeBlock + $AfterBlock
+    }
+
+    $EzaProfileBlock = @'
 # ===== BEGIN EZA CONFIGURATION =====
 
 $env:EZA_CONFIG_DIR = "$env:USERPROFILE\.config\eza"
 
-if (Test-Path env:\LS_COLORS) { Remove-Item env:\LS_COLORS }
-if (Test-Path env:\EXA_COLORS) { Remove-Item env:\EXA_COLORS }
+# Remove conflicting color environment variables.
+if (Test-Path Env:LS_COLORS) {
+    Remove-Item Env:LS_COLORS
+}
 
-if (Get-Command eza -ErrorAction SilentlyContinue) {
+if (Test-Path Env:EXA_COLORS) {
+    Remove-Item Env:EXA_COLORS
+}
 
-    function ls  { eza --icons @args }
-    function ll  { eza -lh --git --icons @args }
-    function la  { eza -lah --git --icons @args }
-    function lt  { eza --tree --level=2 --icons @args }
-    function treeg { eza --tree --git --icons @args }
+if (Get-Command eza -CommandType Application -ErrorAction SilentlyContinue) {
 
-    function llt { eza -lh --git --icons --sort=modified @args }
-    function lls { eza -lh --git --icons --sort=size @args }
-    function lsd { eza -D --icons @args }
+    function ls {
+        eza --icons @args
+    }
+
+    function ll {
+        eza -lh --git --icons @args
+    }
+
+    function la {
+        eza -lah --git --icons @args
+    }
+
+    function lt {
+        eza --tree --level=2 --icons @args
+    }
+
+    function treeg {
+        eza --tree --git --icons @args
+    }
+
+    function llt {
+        eza -lh --git --icons --sort=modified @args
+    }
+
+    function lls {
+        eza -lh --git --icons --sort=size @args
+    }
+
+    function lsd {
+        eza -D --icons @args
+    }
 
     function eza-info {
         eza --version
@@ -211,35 +452,98 @@ if (Get-Command eza -ErrorAction SilentlyContinue) {
 # ===== END EZA CONFIGURATION =====
 '@
 
-if (-not (Test-Path $PROFILE)) {
-    New-Item -ItemType File -Path $PROFILE -Force | Out-Null
+    $UpdatedProfileContent = (
+        $ProfileContent.TrimEnd() +
+        "`n`n" +
+        $EzaProfileBlock
+    )
+
+    Set-Content `
+        -LiteralPath $PROFILE `
+        -Value $UpdatedProfileContent `
+        -Encoding utf8
+
+    Write-Status 'PowerShell profile updated successfully.' Green
 }
 
-$profileContent = Get-Content -Path $PROFILE -Raw -ErrorAction SilentlyContinue
-if ($profileContent -notmatch '# ===== BEGIN EZA CONFIGURATION =====') {
-    Add-Content -Path $PROFILE -Value "`n$EzaProfileBlock"
-    Write-Status '✓ PowerShell profile updated' Green
-} else {
-    Write-Status '✓ eza already configured in profile' Yellow
+
+# ------------------------------------------------------------
+# 7. VERIFICATION
+# ------------------------------------------------------------
+
+function Test-EzaInstallation {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$EzaCmd
+    )
+
+    Write-Status 'Verifying eza installation...' Cyan
+
+    & $EzaCmd --version
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "eza verification failed with exit code $LASTEXITCODE."
+    }
+
+    Write-Status 'eza is operational.' Green
+
+    if (Test-Path -LiteralPath $ThemeFile -PathType Leaf) {
+        Write-Status 'Catppuccin Mocha theme file is available.' Green
+    }
 }
 
-# ----------------------
-# Verification
-# ----------------------
-Write-Status 'Testing eza...' Cyan
-eza --version | Out-Null
-Write-Status '✓ eza is operational' Green
 
-# ----------------------
-# Completion
-# ----------------------
-Write-Host "`n==================================================" -ForegroundColor Cyan
-Write-Status 'EZA SETUP COMPLETE' Green
+# ------------------------------------------------------------
+# 8. EXECUTION
+# ------------------------------------------------------------
+
+Write-Host ''
 Write-Host '==================================================' -ForegroundColor Cyan
+Write-Host ' PowerShell eza Setup' -ForegroundColor Cyan
+Write-Host '==================================================' -ForegroundColor Cyan
+Write-Host ''
 
-Write-Status 'Aliases available:' Magenta
-Write-Host '  ls, ll, la, lt, llt, lls, lsd, treeg'
-Write-Host '  eza-info, eza-test'
+try {
+    # Install or upgrade eza.
+    Install-Eza
 
-Write-Status "`nRestart PowerShell or run: . `$PROFILE" Cyan
-Write-Status 'Enjoy Catppuccin Mocha with eza 🎨' Magenta
+    # Resolve the executable.
+    $EzaCmd = Find-EzaExecutable
+
+    Write-Status "Using eza executable: $EzaCmd" Cyan
+
+    # Initialize configuration.
+    Initialize-EzaConfigDirectory
+
+    # Install Catppuccin Mocha theme.
+    Install-CatppuccinTheme
+
+    # Configure PowerShell profile.
+    Configure-PowerShellProfile
+
+    # Verify the installation.
+    Test-EzaInstallation -EzaCmd $EzaCmd
+
+    Write-Host ''
+    Write-Host '==================================================' -ForegroundColor Cyan
+    Write-Status 'EZA SETUP COMPLETE' Green
+    Write-Host '==================================================' -ForegroundColor Cyan
+
+    Write-Host ''
+    Write-Status 'Available commands:' Magenta
+
+    Write-Host '  ls, ll, la, lt, llt, lls, lsd, treeg'
+    Write-Host '  eza-info, eza-test'
+
+    Write-Host ''
+    Write-Status 'Restart PowerShell or run: . $PROFILE' Cyan
+    Write-Status 'Enjoy Catppuccin Mocha with eza.' Magenta
+}
+catch {
+    Write-Host ''
+    Write-Status $_.Exception.Message Red
+
+    exit 1
+}
+

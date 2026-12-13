@@ -18,7 +18,6 @@
             Value = 'wsl.exe'
         }
     }
-)
 
 # ====================================================
     # Terminal-native | Power users
