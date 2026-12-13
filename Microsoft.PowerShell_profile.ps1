@@ -5,18 +5,9 @@
 # 1. INITIALIZATION AND CUSTOM PROFILE
 # ============================================================================
 
-# Enable TLS 1.2
-function Enable-Tls12 {
-    try {
-        [Net.ServicePointManager]::SecurityProtocol =
-            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    }
-    catch {
-        Write-Verbose "Unable to enable TLS 1.2 explicitly: $_"
-    }
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    throw 'HETFS PowerShell Profile requires PowerShell 7.0 or later.'
 }
-
-Enable-Tls12
 
 # Resolve profile root
 $script:ProfileRoot = if ($PSScriptRoot) {
@@ -41,32 +32,18 @@ if (Test-Path -Path $script:CustomProfile -PathType Leaf) {
 # Test-InteractiveShell
 function Test-InteractiveShell {
     try {
-        return $Host.Name -eq 'ConsoleHost' -and
+        $Host.Name -eq 'ConsoleHost' -and
             -not [Console]::IsInputRedirected -and
             -not [Console]::IsOutputRedirected
     }
     catch {
-        return $false
+        $false
     }
 }
 
 # Get-ProfileDir
 function Get-ProfileDir {
-    switch ($PSVersionTable.PSEdition) {
-        'Core' {
-            Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell'
-            break
-        }
-
-        'Desktop' {
-            Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell'
-            break
-        }
-
-        default {
-            throw "Unsupported PowerShell edition: $($PSVersionTable.PSEdition)"
-        }
-    }
+    Split-Path -Path $PROFILE.CurrentUserCurrentHost -Parent
 }
 
 # Test-Command
@@ -82,38 +59,18 @@ function Test-Command {
 # Save-UriToFile
 function Save-UriToFile {
     param(
-        [Parameter(Mandatory)]
-        [string]$Uri,
-
-        [Parameter(Mandatory)]
-        [string]$OutFile
+        [Parameter(Mandatory)][uri]$Uri,
+        [Parameter(Mandatory)][string]$OutFile
     )
 
-    $client = New-Object System.Net.WebClient
-
-    try {
-        $client.DownloadFile($Uri, $OutFile)
-    }
-    finally {
-        $client.Dispose()
-    }
+    Invoke-WebRequest -Uri $Uri -OutFile $OutFile -ErrorAction Stop
 }
 
 # Get-UriContent
 function Get-UriContent {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Uri
-    )
+    param([Parameter(Mandatory)][uri]$Uri)
 
-    $client = New-Object System.Net.WebClient
-
-    try {
-        $client.DownloadString($Uri)
-    }
-    finally {
-        $client.Dispose()
-    }
+    (Invoke-WebRequest -Uri $Uri -ErrorAction Stop).Content
 }
 
 
@@ -253,9 +210,18 @@ function Update-Profile {
 
     $url = "$repo_root/powershell-profile/main/Microsoft.PowerShell_profile.ps1"
     $target = $PROFILE.CurrentUserCurrentHost
-    $tempFile = Join-Path $env:TEMP 'Microsoft.PowerShell_profile.ps1'
+    $tempFile = Join-Path ([IO.Path]::GetTempPath()) "Microsoft.PowerShell_profile.$PID.$([guid]::NewGuid().ToString('N')).ps1"
 
     try {
+        if (Test-ProfileIsSymlink) {
+            Write-Warning 'The managed profile is a symbolic link. Update the linked source instead.'
+            return $false
+        }
+
+        if (-not $PSCmdlet.ShouldProcess($target, 'Update PowerShell profile')) {
+            return $true
+        }
+
         Save-UriToFile -Uri $url -OutFile $tempFile
 
         $targetExists = Test-Path -Path $target -PathType Leaf
@@ -277,18 +243,14 @@ function Update-Profile {
             return $true
         }
 
-        if ($PSCmdlet.ShouldProcess($target, 'Update PowerShell profile')) {
-            $targetDir = Split-Path -Path $target -Parent
+        $targetDir = Split-Path -Path $target -Parent
 
-            if (-not (Test-Path -Path $targetDir)) {
-                New-Item -Path $targetDir -ItemType Directory -Force | Out-Null
-            }
-
-            Copy-Item -Path $tempFile -Destination $target -Force
-
-            Write-Host 'Profile has been updated. Restart your shell to use the new version.' -ForegroundColor Magenta
+        if (-not (Test-Path -Path $targetDir)) {
+            New-Item -Path $targetDir -ItemType Directory -Force | Out-Null
         }
 
+        Copy-Item -Path $tempFile -Destination $target -Force
+        Write-Host 'Profile has been updated. Restart your shell to use the new version.' -ForegroundColor Magenta
         return $true
     }
     catch {
@@ -337,60 +299,48 @@ function Update-PowerShell {
         return
     }
 
-    if (-not (Test-Command winget)) {
-        Write-Warning 'winget is required to update PowerShell automatically.'
+    $manager = if ($IsWindows -and (Test-Command winget)) {
+        'winget'
+    }
+    elseif ($IsMacOS -and (Test-Command brew)) {
+        'brew'
+    }
+    else {
+        $null
+    }
+
+    if (-not $manager) {
+        Write-Warning 'Use your operating system package manager to update PowerShell.'
         return
     }
 
-    try {
-        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/PowerShell/releases/latest' -ErrorAction Stop
-
-        $currentVersion = [version]$PSVersionTable.PSVersion
-        $latestVersion = [version]($release.tag_name -replace '^v', '')
-
-        if ($currentVersion -ge $latestVersion) {
-            Write-Host "PowerShell $currentVersion is up to date." -ForegroundColor Green
-            return
-        }
-
-        if ($PSCmdlet.ShouldProcess("PowerShell $currentVersion", "Upgrade to $latestVersion")) {
-            winget upgrade --id Microsoft.PowerShell --exact --accept-source-agreements --accept-package-agreements
-
-            if ($LASTEXITCODE -ne 0) {
-                Write-Error "winget failed to update PowerShell. Exit code: $LASTEXITCODE"
-                return
-            }
-
-            Write-Host 'PowerShell has been updated. Restart your shell to use the new version.' -ForegroundColor Magenta
-        }
+    if (-not $PSCmdlet.ShouldProcess('PowerShell', 'Upgrade to the latest release')) {
+        return
     }
-    catch {
-        Write-Error "Failed to update PowerShell. Error: $_"
+
+    if ($manager -eq 'winget') {
+        winget upgrade --id Microsoft.PowerShell --exact --accept-source-agreements --accept-package-agreements
     }
+    else {
+        brew upgrade --cask powershell
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "$manager failed to update PowerShell. Exit code: $LASTEXITCODE"
+        return
+    }
+
+    Write-Host 'PowerShell has been updated. Restart your shell to use the new version.' -ForegroundColor Magenta
 }
 
 # Clear-Cache
 function Clear-Cache {
-    [CmdletBinding(SupportsShouldProcess)]
-    param()
-
     if (Get-Command -Name 'Clear-Cache_Override' -ErrorAction SilentlyContinue) {
         Clear-Cache_Override @PSBoundParameters
         return
     }
 
-    $paths = @(
-        "$env:SystemRoot\Prefetch\*"
-        "$env:SystemRoot\Temp\*"
-        "$env:TEMP\*"
-        "$env:LOCALAPPDATA\Microsoft\Windows\INetCache\*"
-    )
-
-    foreach ($path in $paths) {
-        if ($PSCmdlet.ShouldProcess($path, 'Remove cached files')) {
-            Remove-Item -Path $path -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Write-Warning 'No safe, shared PowerShell cache directory exists across Windows, Linux, and macOS. Define Clear-Cache_Override in HETFSCustom.ps1 for your preferred cache locations.'
 }
 
 
@@ -411,45 +361,50 @@ function Initialize-OptionalModule {
         Write-Warning 'Terminal-Icons module is not installed. Run setup.ps1 to install dependencies.'
     }
 
-    $chocolateyProfile = if ($env:ChocolateyInstall) {
-        Join-Path $env:ChocolateyInstall 'helpers\chocolateyProfile.psm1'
-    }
-    else {
-        $null
-    }
-
-    if ($chocolateyProfile -and (Test-Path -Path $chocolateyProfile -PathType Leaf)) {
-        Import-Module $chocolateyProfile -ErrorAction SilentlyContinue
+    if ($IsWindows -and $env:ChocolateyInstall) {
+        $chocolateyProfile = Join-Path $env:ChocolateyInstall 'helpers/chocolateyProfile.psm1'
+        if (Test-Path -LiteralPath $chocolateyProfile -PathType Leaf) {
+            Import-Module $chocolateyProfile -ErrorAction SilentlyContinue
+        }
     }
 }
 
 # Resolve-Editor
 function Resolve-Editor {
-    if ($EDITOR_Override) {
-        return $EDITOR_Override
+    foreach ($editor in $EDITOR_Override, $env:VISUAL, $env:EDITOR) {
+        if ($editor -and (Test-Command $editor)) {
+            return $editor
+        }
     }
 
-    foreach ($candidate in 'nvim', 'pvim', 'vim', 'vi', 'code', 'codium', 'notepad++', 'sublime_text') {
+    foreach ($candidate in 'nvim', 'vim', 'vi', 'code', 'codium', 'nano', 'micro', 'notepad++', 'notepad') {
         if (Test-Command $candidate) {
             return $candidate
         }
     }
 
-    return 'notepad'
+    return $null
 }
 
 # Initialize optional modules
 Initialize-OptionalModule
 
 # Detect administrator privileges
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$isAdmin = if ($IsWindows) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+else {
+    [Environment]::UserName -eq 'root'
+}
 
 # Configure default editor
 $EDITOR = Resolve-Editor
 
-# Configure vim alias
-Set-Alias -Name vim -Value $EDITOR -Force
+# Provide vim as an alias only when Neovim is the selected editor and Vim is absent.
+if ($EDITOR -eq 'nvim' -and -not (Test-Command vim)) {
+    Set-Alias -Name vim -Value nvim -Force
+}
 
 # Set console title
 if ($isInteractiveShell) {
@@ -492,7 +447,19 @@ function prompt {
 
 # Edit-Profile
 function Edit-Profile {
-    & $EDITOR $PROFILE.CurrentUserAllHosts
+    $path = $PROFILE.CurrentUserAllHosts
+    $directory = Split-Path -Path $path -Parent
+
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        New-Item -Path $directory -ItemType Directory -Force | Out-Null
+        New-Item -Path $path -ItemType File -Force | Out-Null
+    }
+
+    if (-not $EDITOR) {
+        throw 'No supported editor was found. Set $env:EDITOR or $EDITOR_Override.'
+    }
+
+    & $EDITOR $path
 }
 
 # ep alias
@@ -572,64 +539,57 @@ function nf {
 
 # trash
 function trash {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Path
-    )
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)][string]$Path)
 
-    $resolvedPath = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
+    $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $fullPath = $item.FullName
 
-    if (-not $resolvedPath) {
-        Write-Error "Item not found: $Path"
+    if (-not $PSCmdlet.ShouldProcess($fullPath, 'Move to trash')) {
         return
     }
 
-    $fullPath = $resolvedPath.ProviderPath
-    $item = Get-Item -LiteralPath $fullPath
-
-    $parentPath = if ($item.PSIsContainer) {
-        if ($item.Parent) {
-            $item.Parent.FullName
-        }
-        else {
-            Split-Path -Path $item.FullName -Parent
-        }
+    if ($IsWindows) {
+        $parentPath = if ($item.PSIsContainer) { $item.Parent.FullName } else { $item.DirectoryName }
+        if (-not $parentPath) { Write-Error 'Cannot move a filesystem root to the Recycle Bin.'; return }
+        $shell = New-Object -ComObject 'Shell.Application'
+        $folder = $shell.NameSpace($parentPath)
+        $shellItem = $folder.ParseName($item.Name)
+        if ($shellItem) { $shellItem.InvokeVerb('delete') }
+        else { Write-Error "Could not move item to Recycle Bin: $fullPath" }
+    }
+    elseif ($IsMacOS -and (Get-Command trash -CommandType Application -ErrorAction SilentlyContinue)) {
+        & (Get-Command trash -CommandType Application).Source "$fullPath"
+    }
+    elseif ($IsMacOS -and (Test-Command osascript)) {
+        $escapedPath = $fullPath.Replace('\', '\\').Replace('"', '\"')
+        osascript -e "tell application \"Finder\" to delete POSIX file \"$escapedPath\""
+    }
+    elseif ($IsLinux -and (Test-Command gio)) {
+        gio trash -- "$fullPath"
+    }
+    elseif ($IsLinux -and (Test-Command trash-put)) {
+        trash-put -- "$fullPath"
     }
     else {
-        $item.DirectoryName
-    }
-
-    if ([string]::IsNullOrWhiteSpace($parentPath)) {
-        Write-Error "Cannot move root path to Recycle Bin: $fullPath"
-        return
-    }
-
-    $shell = New-Object -ComObject 'Shell.Application'
-    $shellFolder = $shell.NameSpace($parentPath)
-
-    $shellItem = if ($shellFolder) {
-        $shellFolder.ParseName($item.Name)
-    }
-    else {
-        $null
-    }
-
-    if ($shellItem) {
-        $shellItem.InvokeVerb('delete')
-    }
-    else {
-        Write-Error "Could not move item to Recycle Bin: $fullPath"
+        Write-Warning 'No supported trash utility is installed. Nothing was deleted.'
     }
 }
 
 # docs
 function docs {
-    Set-Location -Path ([Environment]::GetFolderPath('MyDocuments'))
+    $path = [Environment]::GetFolderPath('MyDocuments')
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { $path = Join-Path $HOME 'Documents' }
+    if (Test-Path -LiteralPath $path) { Set-Location -LiteralPath $path }
+    else { Write-Warning 'Documents directory was not found.' }
 }
 
 # dtop
 function dtop {
-    Set-Location -Path ([Environment]::GetFolderPath('Desktop'))
+    $path = [Environment]::GetFolderPath('Desktop')
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { $path = Join-Path $HOME 'Desktop' }
+    if (Test-Path -LiteralPath $path) { Set-Location -LiteralPath $path }
+    else { Write-Warning 'Desktop directory was not found.' }
 }
 
 
@@ -644,27 +604,28 @@ function pubip {
 
 # admin
 function admin {
-    $cwd = (Get-Location).ProviderPath
-    $shell = if (Test-Command pwsh) {
-        'pwsh.exe'
-    }
-    else {
-        'powershell.exe'
+    $cwd = (Get-Location).Path
+
+    if ($IsWindows) {
+        $arguments = @('-NoExit')
+        if ($args.Count) { $arguments += @('-Command', ($args -join ' ')) }
+        if (Test-Command wt) {
+            Start-Process wt -Verb RunAs -ArgumentList (@('-d', $cwd, 'pwsh') + $arguments)
+        }
+        else {
+            Start-Process pwsh -Verb RunAs -WorkingDirectory $cwd -ArgumentList $arguments
+        }
+        return
     }
 
-    $shellArgs = if ($args.Count -gt 0) {
-        @('-NoExit', '-Command', ($args -join ' '))
-    }
-    else {
-        @('-NoExit')
+    if (-not (Test-Command sudo)) {
+        Write-Warning 'sudo is required to start an elevated PowerShell session.'
+        return
     }
 
-    if (Test-Command wt) {
-        Start-Process wt -Verb RunAs -ArgumentList (@('-d', $cwd, $shell) + $shellArgs)
-    }
-    else {
-        Start-Process $shell -Verb RunAs -WorkingDirectory $cwd -ArgumentList $shellArgs
-    }
+    $arguments = @('-NoExit', '-WorkingDirectory', $cwd)
+    if ($args.Count) { $arguments += @('-Command', ($args -join ' ')) }
+    sudo pwsh @arguments
 }
 
 # su alias
@@ -672,14 +633,7 @@ Set-Alias -Name su -Value admin -Force
 
 # uptime
 function uptime {
-    $boot = if (Get-Command Get-Uptime -ErrorAction SilentlyContinue) {
-        Get-Uptime -Since
-    }
-    else {
-        (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
-    }
-
-    (Get-Date) - $boot | Select-Object Days, Hours, Minutes, Seconds
+    (Get-Uptime) | Select-Object Days, Hours, Minutes, Seconds
 }
 
 # pkill
@@ -715,18 +669,54 @@ function k9 {
 
 # sysinfo
 function sysinfo {
-    Get-ComputerInfo
+    if ($IsWindows) {
+        Get-ComputerInfo
+    }
+    else {
+        [pscustomobject]@{
+            ComputerName = [Environment]::MachineName
+            User         = [Environment]::UserName
+            OS           = [Runtime.InteropServices.RuntimeInformation]::OSDescription
+            Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+            PowerShell   = $PSVersionTable.PSVersion.ToString()
+        }
+    }
 }
 
 # flushdns
 function flushdns {
-    Clear-DnsClientCache
-    Write-Host 'DNS has been flushed'
+    if ($IsWindows) {
+        Clear-DnsClientCache
+    }
+    elseif (-not $isAdmin -and -not (Test-Command sudo)) {
+        Write-Warning 'Run this command as root or install sudo to flush the DNS cache.'
+        return
+    }
+    elseif ($IsMacOS) {
+        if ($isAdmin) { dscacheutil -flushcache; killall -HUP mDNSResponder }
+        else { sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder }
+    }
+    elseif (Test-Command resolvectl) {
+        if ($isAdmin) { resolvectl flush-caches } else { sudo resolvectl flush-caches }
+    }
+    elseif (Test-Command systemd-resolve) {
+        if ($isAdmin) { systemd-resolve --flush-caches } else { sudo systemd-resolve --flush-caches }
+    }
+    elseif (Test-Command nscd) {
+        if ($isAdmin) { nscd -i hosts } else { sudo nscd -i hosts }
+    }
+    else {
+        Write-Warning 'No supported DNS cache service was detected.'
+        return
+    }
+
+    if ($LASTEXITCODE -eq 0 -or $IsWindows) { Write-Host 'DNS cache flush requested.' }
 }
 
 # df
 function df {
-    Get-Volume
+    if ($IsWindows) { Get-Volume }
+    else { & (Get-Command df -CommandType Application -ErrorAction Stop).Source -h }
 }
 
 
@@ -785,8 +775,8 @@ function sed {
         [string]$Replace
     )
 
-    (Get-Content -Path $File).Replace($Find, $Replace) |
-        Set-Content -Path $File
+    (Get-Content -LiteralPath $File -Raw).Replace($Find, $Replace) |
+        Set-Content -LiteralPath $File
 }
 
 # which
@@ -894,8 +884,8 @@ function g {
     if (Get-Command __zoxide_z -ErrorAction SilentlyContinue) {
         __zoxide_z github
     }
-    elseif (Test-Path -Path "$HOME\github") {
-        Set-Location "$HOME\github"
+    elseif (Test-Path -LiteralPath (Join-Path $HOME 'github')) {
+        Set-Location -LiteralPath (Join-Path $HOME 'github')
     }
 }
 
@@ -919,38 +909,29 @@ function lazyg {
 
 # cpy
 function cpy {
-    Set-Clipboard ($args -join ' ')
+    $text = $args -join ' '
+    if ($IsWindows) { Set-Clipboard -Value $text }
+    elseif ($IsMacOS -and (Test-Command pbcopy)) { $text | pbcopy }
+    elseif ($IsLinux -and (Test-Command wl-copy)) { $text | wl-copy }
+    elseif ($IsLinux -and (Test-Command xclip)) { $text | xclip -selection clipboard }
+    elseif ($IsLinux -and (Test-Command xsel)) { $text | xsel --clipboard --input }
+    else { Write-Warning 'No supported clipboard utility is available.' }
 }
 
 # pst
 function pst {
-    Get-Clipboard
+    if ($IsWindows) { Get-Clipboard }
+    elseif ($IsMacOS -and (Test-Command pbpaste)) { pbpaste }
+    elseif ($IsLinux -and (Test-Command wl-paste)) { wl-paste }
+    elseif ($IsLinux -and (Test-Command xclip)) { xclip -selection clipboard -o }
+    elseif ($IsLinux -and (Test-Command xsel)) { xsel --clipboard --output }
+    else { Write-Warning 'No supported clipboard utility is available.' }
 }
 
 
 # ============================================================================
 # 16. PSREADLINE CONFIGURATION
 # ============================================================================
-
-# Set-PSReadLineOptionsCompat
-function Set-PSReadLineOptionsCompat {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory)]
-        [hashtable]$Options
-    )
-
-    $safeOptions = $Options.Clone()
-
-    if ($PSVersionTable.PSEdition -ne 'Core') {
-        $safeOptions.Remove('PredictionSource')
-        $safeOptions.Remove('PredictionViewStyle')
-    }
-
-    if ($PSCmdlet.ShouldProcess('PSReadLine', 'Set PSReadLine options')) {
-        Set-PSReadLineOption @safeOptions
-    }
-}
 
 # Set-PredictionSource
 function Set-PredictionSource {
@@ -963,11 +944,7 @@ function Set-PredictionSource {
     }
 
     if ($PSCmdlet.ShouldProcess('PSReadLine', 'Set prediction source')) {
-        if ($PSVersionTable.PSEdition -eq 'Core') {
-            Set-PSReadLineOption -PredictionSource HistoryAndPlugin
-        }
-
-        Set-PSReadLineOption -MaximumHistoryCount 10000
+        Set-PSReadLineOption -PredictionSource HistoryAndPlugin -MaximumHistoryCount 10000
     }
 }
 
@@ -998,26 +975,30 @@ function Initialize-PSReadLine {
         }
     }
 
-    Set-PSReadLineOptionsCompat -Options $options
+    try { Set-PSReadLineOption @options }
+    catch { Write-Verbose "Some PSReadLine options were unavailable: $_" }
 
-    Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
-    Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward
-    Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete
-    Set-PSReadLineKeyHandler -Chord 'Ctrl+d' -Function DeleteChar
-    Set-PSReadLineKeyHandler -Chord 'Ctrl+w' -Function BackwardDeleteWord
-    Set-PSReadLineKeyHandler -Chord 'Alt+d' -Function DeleteWord
-    Set-PSReadLineKeyHandler -Chord 'Ctrl+LeftArrow' -Function BackwardWord
-    Set-PSReadLineKeyHandler -Chord 'Ctrl+RightArrow' -Function ForwardWord
-    Set-PSReadLineKeyHandler -Chord 'Ctrl+z' -Function Undo
-    Set-PSReadLineKeyHandler -Chord 'Ctrl+y' -Function Redo
+    try {
+        Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
+        Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward
+        Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+d' -Function DeleteChar
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+w' -Function BackwardDeleteWord
+        Set-PSReadLineKeyHandler -Chord 'Alt+d' -Function DeleteWord
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+LeftArrow' -Function BackwardWord
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+RightArrow' -Function ForwardWord
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+z' -Function Undo
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+y' -Function Redo
 
-    Set-PSReadLineOption -AddToHistoryHandler {
+        Set-PSReadLineOption -AddToHistoryHandler {
         param([string]$line)
 
-        $line -notmatch '(?i)(password|secret|token|apikey|connectionstring)'
-    }
+            $line -notmatch '(?i)(password|secret|token|apikey|connectionstring)'
+        }
 
-    Set-PredictionSource
+        Set-PredictionSource
+    }
+    catch { Write-Verbose "PSReadLine initialization was incomplete: $_" }
 }
 
 
@@ -1096,7 +1077,7 @@ function Register-CustomCompletion {
 # ============================================================================
 
 # Initialize zoxide
-if (Test-Command zoxide) {
+if ($isInteractiveShell -and (Test-Command zoxide)) {
     Invoke-Expression (& { (zoxide init --cmd z powershell | Out-String) })
 }
 elseif ($isInteractiveShell) {
@@ -1118,7 +1099,7 @@ Profile:
   Edit-Profile       Open the current user's all-hosts profile for editing.
   Invoke-Profile     Reload this profile in the current session.
   Update-Profile     Check for profile updates.
-  Update-PowerShell  Check for the latest PowerShell release and update with winget.
+  Update-PowerShell  Update PowerShell with the platform package manager.
 
 Git:
   g                  Go to the GitHub directory with zoxide fallback.
@@ -1133,10 +1114,10 @@ Git:
 
 Shortcuts:
   cpy <text>         Copy text to the clipboard.
-  df                 Show volume information.
+  df                 Show disk or volume information.
   docs/dtop          Go to Documents/Desktop.
   ff <name>          Find files recursively by name.
-  flushdns           Clear the DNS cache.
+  flushdns           Request a DNS cache flush.
   grep <regex> [p]   Search files or piped input.
   head/tail          Show the first or last lines of a file.
   k9/pkill <name>    Kill processes by name.
@@ -1170,9 +1151,6 @@ Initialize-PSReadLine
 # Register custom completions
 Register-CustomCompletion
 
-# Invoke scheduled profile update
-Invoke-ScheduledProfileUpdate
-
 # Display help or startup hint
 if ($showHelpOnLaunch) {
     Show-Help
@@ -1192,11 +1170,12 @@ elseif ($isInteractiveShell) {
 #
 # 1. Run Edit-Profile or ep to edit your all-hosts profile.
 #
-# 2. Create HETFScustom.ps1 beside Microsoft.PowerShell_profile.ps1.
+# 2. Create HETFSCustom.ps1 beside Microsoft.PowerShell_profile.ps1.
 #    This file is loaded before the profile processes override
 #    variables and functions.
 #
 # Keep personal customizations separate from repository-managed
 # configuration to avoid losing changes during updates.
 #
-# ============================================================}
+# ============================================================
+
