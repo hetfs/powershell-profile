@@ -5,8 +5,10 @@
     Installs or updates official Nerd Fonts for the current Windows user.
 
 .DESCRIPTION
-    Downloads official Nerd Fonts release archives and installs patched
-    Nerd Font TTF/OTF files.
+    Downloads selected font-family archives from the official Nerd Fonts
+    GitHub release, verifies each archive against the release SHA-256 manifest,
+    extracts only patched Nerd Font TTF/OTF files, and installs them for the
+    current Windows user.
 
     Supported families:
       - Hack
@@ -19,36 +21,43 @@
       - Code Pro    -> CodeNewRoman
       - MesloLGS NF -> Meslo
 
-    Only files matching the Nerd Font naming convention are installed.
-
-    Existing fonts locked by Windows are scheduled for replacement at the
-    next system restart when the script runs with administrator privileges.
-
-    Installation directory:
-      $env:LOCALAPPDATA\Microsoft\Windows\Fonts
-
-    Registry:
-      HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts
+    The installer uses the per-user font directory and HKCU font registry.
+    Existing fonts that Windows has locked can be scheduled for replacement
+    at the next restart when the script is run with administrator privileges.
 
 .PARAMETER Fonts
-    Nerd Font families or supported aliases.
+    Nerd Font families or supported aliases. Defaults to all configured
+    families.
 
 .PARAMETER Force
-    Re-download and reinstall selected families, including fonts that
-    are already up to date.
+    Re-download and reinstall selected families, including files that are
+    already identical to the installed versions.
+
+.PARAMETER DownloadAttempts
+    Number of attempts for each release download. Defaults to 3.
+
+.PARAMETER DownloadTimeoutSeconds
+    Timeout for each HTTP request. Defaults to 120 seconds.
 
 .NOTES
     Requires Windows, PowerShell 7+, and internet access.
+    Administrator privileges are not required for normal per-user installs.
+    Administrator privileges are required for delayed replacement at reboot.
 
-    Administrator privileges are required only when a locked font must
-    be scheduled for replacement at the next restart.
+    The script verifies archives against the official release SHA-256.txt.
+    It does not guarantee success when Windows denies access, the network is
+    unavailable, or the release assets are unavailable or invalid.
 
+    Official project:
+      https://github.com/ryanoasis/nerd-fonts
     Official releases:
       https://github.com/ryanoasis/nerd-fonts/releases
 #>
 
 [CmdletBinding()]
 param(
+    [Parameter()]
+    [ValidateNotNullOrEmpty()]
     [string[]]$Fonts = @(
         'Hack',
         'FiraCode',
@@ -57,34 +66,46 @@ param(
         'Meslo'
     ),
 
-    [switch]$Force
+    [Parameter()]
+    [switch]$Force,
+
+    [Parameter()]
+    [ValidateRange(1, 10)]
+    [int]$DownloadAttempts = 3,
+
+    [Parameter()]
+    [ValidateRange(10, 600)]
+    [int]$DownloadTimeoutSeconds = 120
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-
 # ============================================================================
-# 1. CONFIGURATION
+# 1. PLATFORM VALIDATION AND CONFIGURATION
 # ============================================================================
 
-$NerdFontsReleaseUrl = (
-    'https://github.com/ryanoasis/nerd-fonts/releases/latest/download'
-)
+if (-not $IsWindows) {
+    throw 'This installer supports Windows only.'
+}
 
-$FontInstallDirectory = Join-Path `
-    $env:LOCALAPPDATA `
-    'Microsoft\Windows\Fonts'
+if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    throw 'LOCALAPPDATA is not defined for the current user.'
+}
 
-$FontRegistryPath = (
-    'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
-)
+$NerdFontsReleaseBaseUrl = 'https://github.com/ryanoasis/nerd-fonts/releases/latest/download'
+$FontInstallDirectory = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+$FontRegistryPath = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+$TemporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "nerd-fonts-$([guid]::NewGuid().ToString('N'))"
+$ChecksumManifestPath = Join-Path $TemporaryDirectory 'SHA-256.txt'
 
-$TemporaryDirectory = Join-Path `
-    ([System.IO.Path]::GetTempPath()) `
-    "nerd-fonts-install-$([guid]::NewGuid().ToString('N'))"
+# The filename convention used by current Nerd Fonts releases is:
+#   <PatchedName>NerdFont-<Style>.ttf
+#   <PatchedName>NerdFontMono-<Style>.ttf
+#   <PatchedName>NerdFontPropo-<Style>.ttf
+$NerdFontFilePattern = '(?i)NerdFont(?:Mono|Propo)?-[^\\/]+\.(?:ttf|otf)$'
 
-# Supported font families and aliases.
+# Hashtable keys are case-insensitive by default in PowerShell.
 $FontAssetMap = @{
     'Hack'          = 'Hack'
     'FiraCode'      = 'FiraCode'
@@ -97,31 +118,105 @@ $FontAssetMap = @{
     'MesloLGS NF'   = 'Meslo'
 }
 
-# Official patched Nerd Font filename pattern.
-$NerdFontFilePattern = (
-    '(?i)NerdFont(?:Mono|Propo)?-[^\\\/]+\.(?:ttf|otf)$'
-)
-
+$script:NativeMethodsType = $null
+$script:ChecksumManifest = @()
 
 # ============================================================================
-# 2. WINDOWS NATIVE METHODS
+# 2. SELECTED FONT NORMALIZATION
 # ============================================================================
 
-# Use a unique type name for every script invocation.
-# This avoids conflicts with older Add-Type definitions already loaded
-# in the current PowerShell session.
+$SelectedFonts = [System.Collections.Generic.List[string]]::new()
 
-$NativeClassName = (
-    "NativeMethods_$([guid]::NewGuid().ToString('N'))"
-)
+foreach ($Font in $Fonts) {
+    if ([string]::IsNullOrWhiteSpace($Font)) {
+        continue
+    }
 
-$NativeSource = @"
+    $RequestedName = $Font.Trim()
+
+    if (-not $FontAssetMap.ContainsKey($RequestedName)) {
+        $AvailableNames = @($FontAssetMap.Keys | Sort-Object -Unique) -join ', '
+        throw "Unsupported Nerd Font family '$RequestedName'. Supported names and aliases: $AvailableNames"
+    }
+
+    $AssetName = $FontAssetMap[$RequestedName]
+
+    if (-not $SelectedFonts.Contains($AssetName)) {
+        $SelectedFonts.Add($AssetName)
+    }
+}
+
+if ($SelectedFonts.Count -eq 0) {
+    throw 'No valid Nerd Font families were selected.'
+}
+
+# ============================================================================
+# 3. GENERAL HELPERS
+# ============================================================================
+
+function Test-IsAdministrator {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $Principal = [Security.Principal.WindowsPrincipal]::new($Identity)
+
+        return $Principal.IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator
+        )
+    }
+    catch {
+        return $false
+    }
+}
+
+function Test-NerdFontInstallDirectory {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $ProbeName = '.nerd-fonts-write-test-{0}.tmp' -f [guid]::NewGuid().ToString('N')
+    $ProbePath = Join-Path $Path $ProbeName
+
+    try {
+        $ProbeStream = [System.IO.File]::Open(
+            $ProbePath,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None
+        )
+        $ProbeStream.Dispose()
+    }
+    finally {
+        if (Test-Path -LiteralPath $ProbePath -PathType Leaf) {
+            Remove-Item -LiteralPath $ProbePath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-NativeMethodsType {
+    [CmdletBinding()]
+    param()
+
+    if ($null -ne $script:NativeMethodsType) {
+        return $script:NativeMethodsType
+    }
+
+    # Compile native methods only when a Windows API is needed.
+    # A unique class name avoids collisions when this script is run more than
+    # once in the same PowerShell process.
+    $ClassName = "NativeMethods_$([guid]::NewGuid().ToString('N'))"
+
+    $NativeSource = @"
 using System;
 using System.Runtime.InteropServices;
 
 namespace NerdFontsInstaller
 {
-    public static class $NativeClassName
+    public static class $ClassName
     {
         [DllImport(
             "kernel32.dll",
@@ -152,20 +247,19 @@ namespace NerdFontsInstaller
         );
 
         public static bool ScheduleFileReplacement(
-            string existingFileName,
-            string newFileName,
+            string sourceFileName,
+            string destinationFileName,
             uint flags,
             out int errorCode
         )
         {
             bool success = MoveFileExNative(
-                existingFileName,
-                newFileName,
+                sourceFileName,
+                destinationFileName,
                 flags
             );
 
             errorCode = success ? 0 : Marshal.GetLastWin32Error();
-
             return success;
         }
 
@@ -189,123 +283,134 @@ namespace NerdFontsInstaller
 }
 "@
 
-# Compile and retain the exact type returned by Add-Type.
-$script:NativeMethodsType = Add-Type `
-    -TypeDefinition $NativeSource `
-    -PassThru `
-    -ErrorAction Stop
+    $CompiledTypes = @(Add-Type -TypeDefinition $NativeSource -PassThru -ErrorAction Stop)
 
-
-# ============================================================================
-# 3. VALIDATION AND ENVIRONMENT HELPERS
-# ============================================================================
-
-# Verify that the script is running on Windows.
-if (-not $IsWindows) {
-    throw 'This script is intended for Windows.'
-}
-
-if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-    throw 'LOCALAPPDATA is not defined.'
-}
-
-# Test whether the current PowerShell process is elevated.
-function Test-IsAdministrator {
-    try {
-        $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-
-        $Principal = [Security.Principal.WindowsPrincipal]::new(
-            $Identity
-        )
-
-        return $Principal.IsInRole(
-            [Security.Principal.WindowsBuiltInRole]::Administrator
-        )
-    }
-    catch {
-        return $false
-    }
-}
-
-
-# ============================================================================
-# 4. NORMALIZE SELECTED FONT FAMILIES
-# ============================================================================
-
-$SelectedFonts = [System.Collections.Generic.List[string]]::new()
-
-foreach ($Font in $Fonts) {
-    if ([string]::IsNullOrWhiteSpace($Font)) {
-        continue
+    if ($CompiledTypes.Count -eq 0) {
+        throw 'The Windows native helper type could not be compiled.'
     }
 
-    $RequestedName = $Font.Trim()
-
-    if (-not $FontAssetMap.ContainsKey($RequestedName)) {
-        $AvailableFonts = (
-            $FontAssetMap.Keys |
-            Sort-Object -Unique
-        ) -join ', '
-
-        throw @"
-Unsupported Nerd Font family: '$RequestedName'
-
-Supported names and aliases:
-$AvailableFonts
-"@
-    }
-
-    $AssetName = $FontAssetMap[$RequestedName]
-
-    if (-not $SelectedFonts.Contains($AssetName)) {
-        $SelectedFonts.Add($AssetName)
-    }
+    $script:NativeMethodsType = $CompiledTypes[0]
+    return $script:NativeMethodsType
 }
 
-if ($SelectedFonts.Count -eq 0) {
-    throw 'No valid Nerd Font families were selected.'
-}
-
-
-# ============================================================================
-# 5. DOWNLOAD AND EXTRACTION HELPERS
-# ============================================================================
-
-# Download an official Nerd Font release archive.
-function Save-NerdFontArchive {
+function Invoke-NerdFontsDownload {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$AssetName,
+        [uri]$Uri,
 
         [Parameter(Mandatory)]
-        [string]$OutFile
+        [string]$OutFile,
+
+        [Parameter()]
+        [string]$ExpectedSha256,
+
+        [Parameter()]
+        [switch]$ValidateZip
     )
 
-    $DownloadUrl = "$NerdFontsReleaseUrl/$AssetName.zip"
+    for ($Attempt = 1; $Attempt -le $DownloadAttempts; $Attempt++) {
+        try {
+            if (Test-Path -LiteralPath $OutFile) {
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction Stop
+            }
 
-    Write-Host 'Downloading official release:' -ForegroundColor Cyan
-    Write-Host $DownloadUrl -ForegroundColor DarkGray
+            Invoke-WebRequest `
+                -Uri $Uri `
+                -OutFile $OutFile `
+                -UserAgent 'NerdFontsInstaller-PowerShell/2.0' `
+                -TimeoutSec $DownloadTimeoutSeconds `
+                -MaximumRedirection 10 `
+                -ErrorAction Stop | Out-Null
 
-    Invoke-WebRequest `
-        -Uri $DownloadUrl `
-        -OutFile $OutFile `
-        -UserAgent 'NerdFontsInstaller-PowerShell' `
-        -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $OutFile -PathType Leaf)) {
+                throw 'The download did not create an output file.'
+            }
 
-    if (-not (Test-Path -LiteralPath $OutFile -PathType Leaf)) {
-        throw "Download failed: $AssetName.zip was not created."
-    }
+            $DownloadedFile = Get-Item -LiteralPath $OutFile -ErrorAction Stop
+            if ($DownloadedFile.Length -le 0) {
+                throw 'The downloaded file is empty.'
+            }
 
-    $ArchiveItem = Get-Item -LiteralPath $OutFile
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+                $ActualSha256 = (Get-FileHash -LiteralPath $OutFile -Algorithm SHA256).Hash
+                if ($ActualSha256 -ine $ExpectedSha256) {
+                    throw "SHA-256 mismatch. Expected $ExpectedSha256; received $ActualSha256."
+                }
+            }
 
-    if ($ArchiveItem.Length -eq 0) {
-        throw "Downloaded archive is empty: $AssetName.zip"
+            if ($ValidateZip) {
+                $Archive = [System.IO.Compression.ZipFile]::OpenRead($OutFile)
+                try {
+                    if ($Archive.Entries.Count -eq 0) {
+                        throw 'The downloaded ZIP archive contains no entries.'
+                    }
+                }
+                finally {
+                    $Archive.Dispose()
+                }
+            }
+
+            return
+        }
+        catch {
+            $DownloadError = $_.Exception.Message
+
+            if (Test-Path -LiteralPath $OutFile) {
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+            }
+
+            if ($Attempt -ge $DownloadAttempts) {
+                throw "Download failed after $DownloadAttempts attempt(s): $Uri. $DownloadError"
+            }
+
+            $DelaySeconds = [Math]::Min(2 * $Attempt, 8)
+            Write-Warning "Download attempt $Attempt/$DownloadAttempts failed: $DownloadError Retrying in $DelaySeconds second(s)."
+            Start-Sleep -Seconds $DelaySeconds
+        }
     }
 }
 
+function Get-NerdFontAssetChecksum {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$AssetName
+    )
 
-# Extract the downloaded release archive.
+    $ArchiveName = "$AssetName.zip"
+    $FoundHashes = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($Line in $script:ChecksumManifest) {
+        if ($Line -match [regex]::Escape($ArchiveName)) {
+            $HashMatch = [regex]::Match(
+                $Line,
+                '(?i)(?<![A-F0-9])[A-F0-9]{64}(?![A-F0-9])'
+            )
+
+            if ($HashMatch.Success) {
+                $FoundHashes.Add($HashMatch.Value.ToUpperInvariant())
+            }
+        }
+    }
+
+    $UniqueHashes = @($FoundHashes | Sort-Object -Unique)
+
+    if ($UniqueHashes.Count -eq 0) {
+        throw "The official SHA-256 manifest does not contain a checksum for $ArchiveName."
+    }
+
+    if ($UniqueHashes.Count -gt 1) {
+        throw "The official SHA-256 manifest contains conflicting checksums for $ArchiveName."
+    }
+
+    return $UniqueHashes[0]
+}
+
+# ============================================================================
+# 4. SAFE EXTRACTION OF NERD FONT FILES
+# ============================================================================
+
 function Expand-NerdFontArchive {
     [CmdletBinding()]
     param(
@@ -316,25 +421,97 @@ function Expand-NerdFontArchive {
         [string]$DestinationPath
     )
 
-    New-Item `
-        -ItemType Directory `
-        -Path $DestinationPath `
-        -Force |
-        Out-Null
+    New-Item -ItemType Directory -Path $DestinationPath -Force -ErrorAction Stop | Out-Null
 
-    Expand-Archive `
-        -LiteralPath $ArchivePath `
-        -DestinationPath $DestinationPath `
-        -Force `
-        -ErrorAction Stop
+    $Archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    $ExtractedFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    $SeenNames = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+
+    try {
+        foreach ($Entry in $Archive.Entries) {
+            # Directory entries have an empty Name. Ignore non-font assets.
+            if ([string]::IsNullOrWhiteSpace($Entry.Name)) {
+                continue
+            }
+
+            if ($Entry.Name -notmatch $NerdFontFilePattern) {
+                continue
+            }
+
+            # Files are flattened into the private extraction directory. Reject
+            # unsafe paths and duplicate leaf names before writing anything.
+            if (
+                [System.IO.Path]::IsPathRooted($Entry.FullName) -or
+                $Entry.FullName -match '(^|[\\/])\.\.([\\/]|$)' -or
+                $Entry.Name -ne [System.IO.Path]::GetFileName($Entry.FullName)
+            ) {
+                throw "Unsafe font entry path in archive: $($Entry.FullName)"
+            }
+
+            if (-not $SeenNames.Add($Entry.Name)) {
+                throw "Duplicate font filename in archive: $($Entry.Name)"
+            }
+
+            if ($Entry.Length -le 0) {
+                throw "Font entry is empty: $($Entry.FullName)"
+            }
+
+            $OutputPath = Join-Path $DestinationPath $Entry.Name
+            $ResolvedOutputPath = [System.IO.Path]::GetFullPath($OutputPath)
+            $ResolvedRootPath = [System.IO.Path]::GetFullPath($DestinationPath).TrimEnd('\') + '\'
+
+            if (-not $ResolvedOutputPath.StartsWith(
+                $ResolvedRootPath,
+                [System.StringComparison]::OrdinalIgnoreCase
+            )) {
+                throw "The archive entry resolves outside the extraction directory: $($Entry.FullName)"
+            }
+
+            $InputStream = $Entry.Open()
+            try {
+                $OutputStream = [System.IO.File]::Open(
+                    $OutputPath,
+                    [System.IO.FileMode]::CreateNew,
+                    [System.IO.FileAccess]::Write,
+                    [System.IO.FileShare]::None
+                )
+
+                try {
+                    $InputStream.CopyTo($OutputStream)
+                }
+                finally {
+                    $OutputStream.Dispose()
+                }
+            }
+            finally {
+                $InputStream.Dispose()
+            }
+
+            $ExtractedFile = Get-Item -LiteralPath $OutputPath -ErrorAction Stop
+            if ($ExtractedFile.Length -ne $Entry.Length) {
+                throw "Extracted file size does not match the archive entry: $($Entry.Name)"
+            }
+
+            $ExtractedFiles.Add($ExtractedFile)
+        }
+    }
+    finally {
+        $Archive.Dispose()
+    }
+
+    if ($ExtractedFiles.Count -eq 0) {
+        throw "No matching Nerd Font TTF/OTF files were found in $([System.IO.Path]::GetFileName($ArchivePath)). The release naming convention may have changed."
+    }
+
+    return $ExtractedFiles.ToArray()
 }
 
-
 # ============================================================================
-# 6. FONT REGISTRATION
+# 5. REGISTRY AND FONT INSTALLATION
 # ============================================================================
 
-# Register a font for the current Windows user.
 function Register-NerdFont {
     [CmdletBinding()]
     param(
@@ -342,7 +519,11 @@ function Register-NerdFont {
         [string]$FontPath
     )
 
-    $FontItem = Get-Item -LiteralPath $FontPath
+    if (-not (Test-Path -LiteralPath $FontPath -PathType Leaf)) {
+        throw "Cannot register a font that does not exist: $FontPath"
+    }
+
+    $FontItem = Get-Item -LiteralPath $FontPath -ErrorAction Stop
 
     $RegistryName = if ($FontItem.Extension -ieq '.otf') {
         "$($FontItem.BaseName) (OpenType)"
@@ -357,63 +538,44 @@ function Register-NerdFont {
         -Value $FontItem.FullName `
         -PropertyType String `
         -Force `
-        -ErrorAction Stop |
-        Out-Null
+        -ErrorAction Stop | Out-Null
 }
 
-
-# ============================================================================
-# 7. FONT FILE INSTALLATION AND UPDATE
-# ============================================================================
-
-# Install a font, update it, or schedule a locked file for replacement.
 function Install-NerdFontFile {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [System.IO.FileInfo]$FontFile
+        [System.IO.FileInfo]$FontFile,
+
+        [Parameter()]
+        [switch]$Force
     )
 
-    $DestinationPath = Join-Path `
-        $FontInstallDirectory `
-        $FontFile.Name
+    $DestinationPath = Join-Path $FontInstallDirectory $FontFile.Name
+    $DestinationExists = Test-Path -LiteralPath $DestinationPath
 
-    $DestinationExists = Test-Path `
-        -LiteralPath $DestinationPath `
-        -PathType Leaf
+    if ($DestinationExists -and -not (Test-Path -LiteralPath $DestinationPath -PathType Leaf)) {
+        throw "The font destination exists but is not a file: $DestinationPath"
+    }
 
-    # Skip identical files unless -Force was specified.
+    # Skip an identical file unless -Force was explicitly requested. Always
+    # repair its registry value so interrupted previous runs are recoverable.
     if ($DestinationExists -and -not $Force) {
-        $ExistingFile = Get-Item -LiteralPath $DestinationPath
+        $ExistingHash = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256).Hash
+        $SourceHash = (Get-FileHash -LiteralPath $FontFile.FullName -Algorithm SHA256).Hash
 
-        if ($ExistingFile.Length -eq $FontFile.Length) {
-            $ExistingHash = (
-                Get-FileHash `
-                    -LiteralPath $DestinationPath `
-                    -Algorithm SHA256
-            ).Hash
-
-            $SourceHash = (
-                Get-FileHash `
-                    -LiteralPath $FontFile.FullName `
-                    -Algorithm SHA256
-            ).Hash
-
-            if ($ExistingHash -eq $SourceHash) {
-                # Repair the registry entry if necessary.
-                Register-NerdFont -FontPath $DestinationPath
-
-                return 'Skipped'
-            }
+        if ($ExistingHash -eq $SourceHash) {
+            Register-NerdFont -FontPath $DestinationPath
+            return 'Skipped'
         }
     }
 
-    # Stage the new file in the destination directory.
-    # This keeps the staged file on the same volume as the final file.
-    $StagedPath = Join-Path `
-        $FontInstallDirectory `
-        ".$($FontFile.Name).$([guid]::NewGuid().ToString('N')).pending"
+    # Stage on the same volume and in the same directory as the final file.
+    # This avoids cross-volume moves and keeps the final replacement atomic.
+    $StagedName = '.{0}.{1}.pending' -f $FontFile.Name, [guid]::NewGuid().ToString('N')
+    $StagedPath = Join-Path $FontInstallDirectory $StagedName
 
+    $KeepStagedFile = $false
     $PendingReplacement = $false
 
     try {
@@ -422,20 +584,17 @@ function Install-NerdFontFile {
             -Destination $StagedPath `
             -ErrorAction Stop
 
-        # Attempt an immediate replacement.
+        $StagedItem = Get-Item -LiteralPath $StagedPath -ErrorAction Stop
+        if ($StagedItem.Length -ne $FontFile.Length) {
+            throw "Staged font size does not match the source: $($FontFile.Name)"
+        }
+
         try {
             if ($DestinationExists) {
-                [System.IO.File]::Move(
-                    $StagedPath,
-                    $DestinationPath,
-                    $true
-                )
+                [System.IO.File]::Move($StagedPath, $DestinationPath, $true)
             }
             else {
-                [System.IO.File]::Move(
-                    $StagedPath,
-                    $DestinationPath
-                )
+                [System.IO.File]::Move($StagedPath, $DestinationPath)
             }
         }
         catch {
@@ -445,76 +604,59 @@ function Install-NerdFontFile {
                 throw "Unable to install $($FontFile.Name): $ImmediateError"
             }
 
-            # Windows requires an elevated administrator process to
-            # schedule file replacement during the next system restart.
             if (-not (Test-IsAdministrator)) {
                 throw @"
-Unable to replace the existing font because Windows reports that it is in use.
+Windows could not replace the existing font because it may be in use.
 
 Font: $($FontFile.Name)
+Immediate replacement error: $ImmediateError
 
-Close applications using this font and try again.
-Alternatively, run this script from an elevated PowerShell session to
-schedule the replacement for the next system restart.
-
-Windows error:
-$ImmediateError
+Close applications that use this font and retry. If Windows still locks the
+font, run PowerShell as administrator using the same Windows account to
+schedule replacement at the next restart.
 "@
             }
 
-            # Schedule replacement during the next system restart.
-            #
-            # MOVEFILE_REPLACE_EXISTING = 0x1
-            # MOVEFILE_DELAY_UNTIL_REBOOT = 0x4
-            #
-            # The staged file must remain available until Windows processes
-            # the pending operation during startup.
+            # MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_DELAY_UNTIL_REBOOT (0x4)
             $MoveFlags = [uint32](0x1 -bor 0x4)
+            $NativeType = Get-NativeMethodsType
+            $ScheduleMethod = $NativeType.GetMethod('ScheduleFileReplacement')
 
-            $NativeArguments = [object[]]@(
-                $StagedPath,
-                $DestinationPath,
-                $MoveFlags,
-                0
-            )
+            if ($null -eq $ScheduleMethod) {
+                throw 'The native delayed-replacement method is unavailable.'
+            }
 
-            $Scheduled = [bool](
-                $script:NativeMethodsType.
-                    GetMethod('ScheduleFileReplacement').
-                    Invoke($null, $NativeArguments)
-            )
+            $NativeArguments = [object[]]::new(4)
+            $NativeArguments[0] = $StagedPath
+            $NativeArguments[1] = $DestinationPath
+            $NativeArguments[2] = $MoveFlags
+            $NativeArguments[3] = 0
+
+            $Scheduled = [bool]$ScheduleMethod.Invoke($null, $NativeArguments)
 
             if (-not $Scheduled) {
                 $Win32Error = [int]$NativeArguments[3]
-
-                $ErrorMessage = (
-                    [ComponentModel.Win32Exception]::new($Win32Error)
-                ).Message
+                $SystemMessage = ([ComponentModel.Win32Exception]::new($Win32Error)).Message
 
                 throw @"
 Unable to replace or schedule the font file.
 
 Font: $($FontFile.Name)
-
-Immediate replacement error:
-$ImmediateError
-
-Windows scheduling error:
-$ErrorMessage
+Immediate replacement error: $ImmediateError
+Windows scheduling error ($Win32Error): $SystemMessage
 "@
             }
 
+            # Windows must retain the staged file until it processes the rename.
             $PendingReplacement = $true
+            $KeepStagedFile = $true
         }
 
-        # Register the final destination, not the staged filename.
+        # The registry always points to the final path, never the staged file.
         Register-NerdFont -FontPath $DestinationPath
 
         if ($PendingReplacement) {
-            Write-Host (
-                "Scheduled for replacement after restart: $($FontFile.Name)"
-            ) -ForegroundColor Yellow
-
+            Write-Host "Scheduled for replacement after restart: $($FontFile.Name)" -ForegroundColor Yellow
             return 'Pending'
         }
 
@@ -527,23 +669,17 @@ $ErrorMessage
         return 'Installed'
     }
     finally {
-        # Do not remove a staged file that Windows has scheduled
-        # to move during the next system restart.
         if (
-            -not $PendingReplacement -and
+            -not $KeepStagedFile -and
             (Test-Path -LiteralPath $StagedPath -PathType Leaf)
         ) {
-            Remove-Item `
-                -LiteralPath $StagedPath `
-                -Force `
-                -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $StagedPath -Force -ErrorAction SilentlyContinue
         }
     }
 }
 
-
 # ============================================================================
-# 8. INSTALL ONE NERD FONT FAMILY
+# 6. INSTALL ONE FONT FAMILY
 # ============================================================================
 
 function Install-NerdFontFamily {
@@ -554,131 +690,124 @@ function Install-NerdFontFamily {
     )
 
     Write-Host ''
-    Write-Host "Installing Nerd Font: $AssetName" -ForegroundColor Cyan
+    Write-Host "Installing Nerd Font family: $AssetName" -ForegroundColor Cyan
 
-    $ArchivePath = Join-Path `
-        $TemporaryDirectory `
-        "$AssetName.zip"
+    $ArchiveName = "$AssetName.zip"
+    $ArchivePath = Join-Path $TemporaryDirectory $ArchiveName
+    $ExtractPath = Join-Path $TemporaryDirectory $AssetName
 
-    $ExtractPath = Join-Path `
-        $TemporaryDirectory `
-        $AssetName
+    try {
+        $ExpectedSha256 = Get-NerdFontAssetChecksum -AssetName $AssetName
+        $DownloadUri = [uri]"$NerdFontsReleaseBaseUrl/$ArchiveName"
 
-    # Download the official release.
-    Save-NerdFontArchive `
-        -AssetName $AssetName `
-        -OutFile $ArchivePath
+        Write-Host "Downloading: $DownloadUri" -ForegroundColor DarkGray
 
-    # Extract the archive.
-    Expand-NerdFontArchive `
-        -ArchivePath $ArchivePath `
-        -DestinationPath $ExtractPath
+        Invoke-NerdFontsDownload `
+            -Uri $DownloadUri `
+            -OutFile $ArchivePath `
+            -ExpectedSha256 $ExpectedSha256 `
+            -ValidateZip
 
-    # Select patched Nerd Font files only.
-    $FontFiles = @(
-        Get-ChildItem `
-            -LiteralPath $ExtractPath `
-            -Recurse `
-            -File |
-            Where-Object {
-                $_.Name -match $NerdFontFilePattern
-            }
-    )
+        $FontFiles = @(
+            Expand-NerdFontArchive `
+                -ArchivePath $ArchivePath `
+                -DestinationPath $ExtractPath
+        )
 
-    if ($FontFiles.Count -eq 0) {
-        throw @"
-No matching Nerd Font TTF/OTF files were found in $AssetName.zip.
+        Write-Host "Matching patched font files: $($FontFiles.Count)" -ForegroundColor DarkGray
 
-The archive may have changed its font naming convention.
-No files were installed from this archive.
-"@
-    }
+        $Counts = @{
+            Installed = 0
+            Updated   = 0
+            Skipped   = 0
+            Pending   = 0
+            Failed    = 0
+        }
 
-    Write-Host (
-        'Matching font files found: {0}' -f $FontFiles.Count
-    ) -ForegroundColor DarkGray
+        $FailureDetails = [System.Collections.Generic.List[string]]::new()
 
-    $InstalledCount = 0
-    $UpdatedCount = 0
-    $SkippedCount = 0
-    $PendingCount = 0
-    $FailedCount = 0
+        foreach ($FontFile in $FontFiles) {
+            try {
+                $InstallResult = Install-NerdFontFile -FontFile $FontFile -Force:$Force
 
-    foreach ($FontFile in $FontFiles) {
-        try {
-            $InstallResult = Install-NerdFontFile -FontFile $FontFile
-
-            switch ($InstallResult) {
-                'Installed' { $InstalledCount++ }
-                'Updated'   { $UpdatedCount++ }
-                'Skipped'   { $SkippedCount++ }
-                'Pending'   { $PendingCount++ }
-                default {
-                    throw "Unexpected installation result: $InstallResult"
+                switch ($InstallResult) {
+                    'Installed' { $Counts.Installed++ }
+                    'Updated'   { $Counts.Updated++ }
+                    'Skipped'   { $Counts.Skipped++ }
+                    'Pending'   { $Counts.Pending++ }
+                    default     { throw "Unexpected installation result: $InstallResult" }
                 }
             }
+            catch {
+                $Counts.Failed++
+                $FailureDetails.Add("$($FontFile.Name): $($_.Exception.Message)")
+                Write-Warning "Failed to install $($FontFile.Name): $($_.Exception.Message)"
+            }
         }
-        catch {
-            $FailedCount++
 
-            Write-Warning (
-                "Failed to install $($FontFile.Name): $_"
-            )
+        [PSCustomObject]@{
+            Family         = $AssetName
+            Installed      = $Counts.Installed
+            Updated        = $Counts.Updated
+            Skipped        = $Counts.Skipped
+            Pending        = $Counts.Pending
+            Failed         = $Counts.Failed
+            FailureDetails = $FailureDetails.ToArray()
         }
     }
-
-    Write-Host ''
-    Write-Host "$AssetName installation summary:" -ForegroundColor Cyan
-    Write-Host "  Newly installed: $InstalledCount"
-    Write-Host "  Updated:         $UpdatedCount"
-    Write-Host "  Already current: $SkippedCount"
-    Write-Host "  Pending restart: $PendingCount"
-    Write-Host "  Failed:          $FailedCount"
-
-    return [PSCustomObject]@{
-        Family    = $AssetName
-        Installed = $InstalledCount
-        Updated   = $UpdatedCount
-        Skipped   = $SkippedCount
-        Pending   = $PendingCount
-        Failed    = $FailedCount
+    finally {
+        # Release space after each family. Pending-reboot files are staged in
+        # the permanent font directory, not in this temporary workspace.
+        foreach ($TemporaryPath in @($ArchivePath, $ExtractPath)) {
+            if (Test-Path -LiteralPath $TemporaryPath) {
+                Remove-Item `
+                    -LiteralPath $TemporaryPath `
+                    -Recurse `
+                    -Force `
+                    -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
 
-
 # ============================================================================
-# 9. WINDOWS FONT CHANGE NOTIFICATION
+# 7. WINDOWS FONT CHANGE NOTIFICATION
 # ============================================================================
 
 function Send-NerdFontChangeNotification {
     [CmdletBinding()]
     param()
 
-    $NativeArguments = [object[]]@(
-        [uint32]5000
-    )
+    try {
+        $NativeType = Get-NativeMethodsType
+        $NotifyMethod = $NativeType.GetMethod('NotifyFontChange')
 
-    $SendResult = [bool](
-        $script:NativeMethodsType.
-            GetMethod('NotifyFontChange').
-            Invoke($null, $NativeArguments)
-    )
+        if ($null -eq $NotifyMethod) {
+            Write-Warning 'The Windows font-change notification method is unavailable.'
+            return
+        }
 
-    if (-not $SendResult) {
-        Write-Warning (
-            'Windows font-change notification could not be delivered.'
+        $NotifyResult = [bool]$NotifyMethod.Invoke(
+            $null,
+            [object[]]@([uint32]5000)
         )
+
+        if (-not $NotifyResult) {
+            Write-Warning 'Windows did not acknowledge the font-change notification. Restart affected applications to refresh their font lists.'
+        }
+    }
+    catch {
+        Write-Warning "Unable to broadcast the Windows font-change notification: $($_.Exception.Message)"
     }
 }
 
-
 # ============================================================================
-# 10. MAIN INSTALLATION
+# 8. MAIN INSTALLATION
 # ============================================================================
 
 $OriginalProgressPreference = $ProgressPreference
-
-$FailedFonts = [System.Collections.Generic.List[string]]::new()
+$FailedFamilies = [System.Collections.Generic.List[string]]::new()
+$FailureDetails = [System.Collections.Generic.List[string]]::new()
 
 $Totals = @{
     Installed = 0
@@ -691,131 +820,114 @@ $Totals = @{
 try {
     $ProgressPreference = 'SilentlyContinue'
 
-    # Prepare the per-user font installation directory.
-    New-Item `
-        -ItemType Directory `
-        -Path $FontInstallDirectory `
-        -Force |
-        Out-Null
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+    Add-Type -AssemblyName System.IO.Compression.ZipFile -ErrorAction Stop
 
-    # Prepare the current-user font registry key.
-    if (-not (Test-Path -LiteralPath $FontRegistryPath)) {
-        New-Item `
-            -Path $FontRegistryPath `
-            -Force |
-            Out-Null
-    }
-
-    # Create an isolated temporary workspace.
-    New-Item `
-        -ItemType Directory `
-        -Path $TemporaryDirectory `
-        -Force |
-        Out-Null
+    New-Item -ItemType Directory -Path $FontInstallDirectory -Force -ErrorAction Stop | Out-Null
+    New-Item -Path $FontRegistryPath -Force -ErrorAction Stop | Out-Null
+    New-Item -ItemType Directory -Path $TemporaryDirectory -Force -ErrorAction Stop | Out-Null
+    Test-NerdFontInstallDirectory -Path $FontInstallDirectory
 
     Write-Host ''
     Write-Host 'Nerd Fonts installation started.' -ForegroundColor Cyan
     Write-Host "Selected families: $($SelectedFonts -join ', ')"
     Write-Host "Installation directory: $FontInstallDirectory"
+    Write-Host "Registry path: $FontRegistryPath"
 
     if ($Force) {
-        Write-Host 'Force mode enabled: existing fonts will be reinstalled.' `
-            -ForegroundColor Yellow
+        Write-Host 'Force mode enabled: identical fonts will also be reinstalled.' -ForegroundColor Yellow
     }
 
-    # Process each selected font family independently.
+    # Retrieve the manifest once, then verify every selected archive against it.
+    $ChecksumUri = [uri]"$NerdFontsReleaseBaseUrl/SHA-256.txt"
+    Write-Host 'Downloading official release checksum manifest...' -ForegroundColor Cyan
+
+    Invoke-NerdFontsDownload `
+        -Uri $ChecksumUri `
+        -OutFile $ChecksumManifestPath
+
+    $script:ChecksumManifest = @(
+        Get-Content -LiteralPath $ChecksumManifestPath -ErrorAction Stop
+    )
+
+    if ($script:ChecksumManifest.Count -eq 0) {
+        throw 'The official SHA-256 manifest is empty.'
+    }
+
     foreach ($Font in $SelectedFonts) {
         try {
             $FamilyResult = Install-NerdFontFamily -AssetName $Font
 
-            # Update counters explicitly.
-            # Do not enumerate and modify the same hashtable.
-            $Totals.Installed += $FamilyResult.Installed
-            $Totals.Updated += $FamilyResult.Updated
-            $Totals.Skipped += $FamilyResult.Skipped
-            $Totals.Pending += $FamilyResult.Pending
-            $Totals.Failed += $FamilyResult.Failed
+            foreach ($Status in @('Installed', 'Updated', 'Skipped', 'Pending', 'Failed')) {
+                $Totals[$Status] += [int]$FamilyResult.$Status
+            }
 
             if ($FamilyResult.Failed -gt 0) {
-                $FailedFonts.Add($Font)
+                $FailedFamilies.Add($Font)
+                foreach ($Detail in $FamilyResult.FailureDetails) {
+                    $FailureDetails.Add("$Font - $Detail")
+                }
             }
         }
         catch {
-            $FailedFonts.Add($Font)
-
-            Write-Host ''
-            Write-Host "Failed to install $Font." -ForegroundColor Red
-            Write-Warning $_.Exception.Message
+            $Totals.Failed++
+            $FailedFamilies.Add($Font)
+            $FailureDetails.Add("$Font - $($_.Exception.Message)")
+            Write-Warning "Failed to process font family '$Font': $($_.Exception.Message)"
         }
     }
 
-    # Notify Windows about font changes made during this session.
     if (($Totals.Installed + $Totals.Updated) -gt 0) {
         Send-NerdFontChangeNotification
     }
 
-    # Display the final installation summary.
     Write-Host ''
-    Write-Host '============================================' -ForegroundColor Cyan
+    Write-Host '==================================================' -ForegroundColor Cyan
     Write-Host 'NERD FONTS INSTALLATION SUMMARY' -ForegroundColor Cyan
-    Write-Host '============================================' -ForegroundColor Cyan
-
+    Write-Host '==================================================' -ForegroundColor Cyan
     Write-Host "Newly installed: $($Totals.Installed)"
     Write-Host "Updated:         $($Totals.Updated)"
     Write-Host "Already current: $($Totals.Skipped)"
     Write-Host "Pending restart: $($Totals.Pending)"
-    Write-Host "Failed:          $($Totals.Failed)"
-
-    Write-Host ''
+    Write-Host "Failed files or families: $($Totals.Failed)"
     Write-Host "Font directory: $FontInstallDirectory"
-    Write-Host "Registry path: $FontRegistryPath"
 
     if ($Totals.Pending -gt 0) {
         Write-Host ''
-        Write-Host (
-            "$($Totals.Pending) font file(s) are scheduled for replacement."
-        ) -ForegroundColor Yellow
-
-        Write-Host 'Restart Windows to complete those updates.' `
-            -ForegroundColor Yellow
+        Write-Host "$($Totals.Pending) font file(s) are scheduled for replacement." -ForegroundColor Yellow
+        Write-Host 'Restart Windows to complete those updates.' -ForegroundColor Yellow
     }
 
-    if ($FailedFonts.Count -gt 0) {
+    if ($FailedFamilies.Count -gt 0) {
         Write-Host ''
         Write-Host 'Failed font families:' -ForegroundColor Red
 
-        foreach ($FailedFont in $FailedFonts) {
-            Write-Host "  - $FailedFont" -ForegroundColor Red
+        foreach ($FailedFamily in ($FailedFamilies | Select-Object -Unique)) {
+            Write-Host "  - $FailedFamily" -ForegroundColor Red
         }
-    }
 
-    if ($FailedFonts.Count -eq 0) {
         Write-Host ''
+        Write-Host 'Failure details:' -ForegroundColor Red
+        foreach ($Detail in $FailureDetails) {
+            Write-Host "  - $Detail" -ForegroundColor Red
+        }
 
-        if ($Totals.Pending -gt 0) {
-            Write-Host 'Nerd Fonts installation completed with pending updates.' `
-                -ForegroundColor Yellow
-        }
-        else {
-            Write-Host 'Nerd Fonts installation completed successfully.' `
-                -ForegroundColor Green
-        }
-    }
-    else {
-        throw (
-            'Nerd Fonts installation finished with {0} failed family/families.' `
-                -f $FailedFonts.Count
-        )
+        throw "Nerd Fonts installation completed with failures in $($FailedFamilies.Count) font family/families."
     }
 
     Write-Host ''
-    Write-Host 'Restart your terminal or application to use newly installed fonts.'
+    if ($Totals.Pending -gt 0) {
+        Write-Host 'Nerd Fonts installation completed. Restart is required for pending replacements.' -ForegroundColor Yellow
+    }
+    else {
+        Write-Host 'Nerd Fonts installation completed successfully.' -ForegroundColor Green
+    }
+
+    Write-Host 'Restart affected terminals and applications to use the installed fonts.'
 }
 finally {
-    # Restore the original PowerShell progress preference.
     $ProgressPreference = $OriginalProgressPreference
 
-    # Remove temporary downloads and extracted archives.
     if (Test-Path -LiteralPath $TemporaryDirectory) {
         Remove-Item `
             -LiteralPath $TemporaryDirectory `
@@ -828,3 +940,4 @@ finally {
 # ============================================================================
 # END OF SCRIPT
 # ============================================================================
+
