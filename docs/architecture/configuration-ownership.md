@@ -2,212 +2,290 @@
 
 ## 1. Purpose
 
-This document defines the configuration ownership, modification, safety, and idempotent execution policies for `powershell-profile`.
+This document defines the configuration ownership, modification, safety, and idempotency policies for `powershell-profile`.
 
-Its objective is to establish consistent, predictable, safe, and repeatable configuration management across all supported tools and integrations.
+Its purpose is to establish predictable configuration management while protecting user-owned files, PowerShell profile content, and personal customizations.
 
-The policy applies to fzf, bat, eza, Starship, Yazi, zoxide, and all other tools managed by the repository.
+The policy applies to repository-maintained installation, configuration, update, repair, verification, and removal scripts.
 
-It establishes explicit boundaries between installer-owned configuration files, installer-managed profile sections, and user-owned content.
+It establishes three ownership categories:
 
-All installation, configuration, update, verification, repair, and removal scripts must comply with this policy.
+1. Installer-owned configuration files.
+2. Installer-managed profile sections.
+3. User-owned configuration and content.
 
-## 2. Core Principles
+The policy applies to existing integrations and future tools. A tool is actively managed only when its integration and resources are present in the repository.
 
-The configuration management system follows these principles:
+This document distinguishes policy requirements from implemented capabilities. A requirement does not establish that an existing script already satisfies it. Implementation status must be determined from the actual script and verified behavior.
 
-1. **Explicit ownership:** Every managed file, directory, and profile section must have a clearly defined owner.
-2. **Centralized ownership declarations:** Managed resources must be declared in an authoritative resource registry.
-3. **Direct replacement:** Installer-owned configuration files are replaced directly when necessary, without creating automatic backups.
-4. **Controlled modification:** User profile files are modified only within explicitly marked installer-managed sections.
-5. **Content preservation:** All content outside managed sections must remain unchanged.
-6. **Marker validation:** Managed sections must pass structural validation before modification or removal.
-7. **Atomic writes:** File updates must use temporary files and atomic replacement where supported.
-8. **Idempotent execution:** Repeated execution must converge on the same desired configuration state without accumulating duplicates, unnecessary files, or unintended modifications.
-9. **Change-aware updates:** Existing files must only be rewritten when their content differs from the desired configuration.
-10. **Predictable execution:** Installation, update, repair, and removal operations must produce consistent results regardless of how many times they run.
-11. **Restricted cleanup:** Scripts must never delete files or directories outside their explicitly managed boundaries.
-12. **Ownership preservation:** User-owned files and content must remain untouched unless the user explicitly authorizes a change.
-13. **Concurrency protection:** Conflicting operations must not modify the same managed resources simultaneously.
-14. **State verification:** Scripts must verify that the resulting configuration matches the intended state.
-15. **Failure safety:** Interrupted or unsuccessful operations must leave resources in a recoverable state wherever practical.
+## 2. Policy Status and Applicability
 
-## 3. Configuration Ownership Model
+This policy defines three levels of requirements.
 
-Every configuration resource must belong to one of three ownership categories.
+### 2.1 Required Baseline
 
-### 3.1 Installer-Owned Configuration
+The following requirements apply to every existing script and must be addressed as integrations are reviewed and maintained:
 
-Installer-owned files are created and maintained entirely by `powershell-profile`.
+- Require PowerShell 7.0 or later.
+- Declare the resources the script creates, modifies, or removes.
+- Respect the ownership boundaries defined in this document.
+- Never overwrite user-owned files without explicit authorization.
+- Preserve content outside installer-managed profile sections.
+- Validate managed markers before modifying or removing a section.
+- Avoid duplicate profile sections, functions, aliases, and environment initialization.
+- Avoid unnecessary writes.
+- Keep normal profile startup free from installation and network operations.
+- Report failures without falsely reporting successful configuration.
+- Restrict cleanup to explicitly managed resources.
+- Declare platform applicability accurately.
 
-Examples include:
+These requirements are mandatory. However, the current presence of a script does not mean that it has already been audited or brought into compliance.
 
-- fzf options and theme configuration.
-- bat configuration.
-- eza configuration.
-- Starship configuration explicitly managed by the repository.
-- Yazi configuration explicitly managed by the repository.
-- zoxide configuration explicitly managed by the repository.
-- Other explicitly managed tool configuration files.
+Existing integrations must be reviewed incrementally. Changes to an integration must not introduce new violations or describe unimplemented safeguards as available.
 
-**Policy:**
+### 2.2 Implementation Standards
 
+Scripts must implement the following capabilities when introduced or revised and when the operation requires them:
+
+- Change detection before writing.
+- Temporary-file-based writes and safe replacement.
+- Explicit encoding and line-ending handling.
+- Destination and filesystem-boundary validation.
+- Post-operation verification.
+- `SupportsShouldProcess` for applicable modifying or destructive operations.
+- Dependency detection and version verification.
+- Recovery from incomplete operations.
+- Detection of conflicting changes before replacing shared resources.
+
+An implementation must not claim support for a capability unless the script actually provides it.
+
+### 2.3 Future Architecture
+
+The following capabilities remain architectural objectives:
+
+- A centralized managed-resource registry.
+- Shared configuration-management functions.
+- Consistent resource locking across lifecycle operations.
+- Centralized lifecycle state and verification.
+- Common installation, repair, and removal workflows.
+
+These capabilities become repository-wide implementation requirements when delivered and verified.
+
+Until then, individual scripts must declare and enforce their own resource boundaries. They must not claim to use a centralized registry, shared management layer, or repository-wide locking mechanism that does not exist.
+
+### 2.4 Implementation Status
+
+The current repository contains scripts with different levels of safety and lifecycle support.
+
+The policy is the required target state, not a certification that all existing scripts comply.
+
+Known implementation differences include:
+
+- Some scripts expose `SupportsShouldProcess`; others do not.
+- Some scripts use temporary files and replacement strategies; these approaches are not uniform.
+- Profile paths and marker-handling implementations differ between integrations.
+- Dependency installation and verification differ by tool.
+- The repository does not currently provide a centralized resource registry or shared lifecycle engine.
+- `setprofile.ps1` currently uses `Copy-Item -Force` to replace the current-host profile. This behavior requires an explicit ownership and migration review before it can be considered compliant with the whole-file profile ownership policy.
+
+Implementation status must be updated when scripts are reviewed or changed. Documentation must not imply that an unverified capability is implemented.
+
+## 3. Core Principles
+
+Configuration management follows these principles:
+
+1. **Explicit ownership:** Every managed resource must have a clearly defined owner.
+2. **Ownership before modification:** A script must establish its authority before creating, replacing, or removing a resource.
+3. **Controlled modification:** Profile modifications must remain within explicitly defined managed sections unless the entire file has been explicitly designated as repository-owned.
+4. **Content preservation:** User-owned files and content outside managed boundaries must remain unchanged.
+5. **Marker validation:** Managed sections must pass structural validation before modification or removal.
+6. **Direct replacement:** Fully installer-owned configuration files may be replaced when their desired content changes.
+7. **Change awareness:** Unchanged resources must not be rewritten unnecessarily.
+8. **Idempotency:** Repeated execution must converge on the intended configuration without accumulating duplicates or unnecessary changes.
+9. **Restricted cleanup:** Scripts must not remove resources outside their declared ownership boundaries.
+10. **Failure safety:** Failed operations must not knowingly leave partially written configuration.
+11. **Verification:** Scripts must verify important resulting state rather than relying exclusively on command exit codes.
+12. **Predictability:** Installation, update, repair, and removal must follow consistent ownership rules.
+
+## 4. Configuration Ownership Model
+
+Every configuration resource managed by the repository must belong to one of three categories.
+
+### 4.1 Installer-Owned Configuration
+
+Installer-owned configuration files are files that the repository is explicitly authorized to create, replace, maintain, and remove.
+
+Examples of possible resources include:
+
+- Repository-managed fzf options.
+- Repository-managed bat configuration and theme files.
+- Repository-managed eza theme files.
+- Explicitly designated Starship configuration.
+- Other tool configuration files explicitly assigned to the repository.
+
+A conventional configuration path does not establish ownership.
+
+For example, the existence of `~/.config/starship/starship.toml` does not automatically authorize an installer to replace it.
+
+**Requirements:**
+
+- Declare the exact managed path.
+- Establish ownership before modifying an existing file.
 - Create the file when it does not exist.
-- Replace existing content directly when the installer manages the entire file.
-- Do not create automatic backup files.
-- Do not preserve obsolete content inside fully installer-owned files.
-- Validate generated content before writing where practical.
-- Use atomic replacement where supported.
-- Compare existing content with the desired content before writing.
-- Skip the write operation when the content is already current.
+- Replace the complete file when it is explicitly installer-owned and differs from the desired configuration.
+- Do not preserve obsolete content inside a fully installer-owned file.
+- Compare current and desired content before writing.
+- Skip writing when the file is already current.
+- Use a safe replacement strategy.
 - Verify the resulting file when appropriate.
-- Maintain consistent ownership declarations across installation, update, verification, and removal scripts.
+- Remove the file only when its ownership is explicitly established.
 
-An installer may overwrite an existing file only when that file is explicitly designated as installer-owned.
+Automatic backups are not part of the standard replacement workflow for installer-owned configuration files.
 
-An existing file must not automatically be considered installer-owned merely because it occupies a conventional tool configuration path.
+An existing file must never become installer-owned solely because it occupies a conventional tool configuration path.
 
-### 3.2 Installer-Managed Profile Sections
+### 4.2 Installer-Managed Profile Sections
 
-Installer-managed profile sections are clearly identified sections inside user profile files.
+Installer-managed profile sections are bounded sections of a PowerShell profile that the repository is authorized to maintain.
 
-Examples include:
+Current integrations use managed sections for tool initialization, environment configuration, aliases, and functions.
 
-- fzf environment configuration.
-- bat integration.
-- eza aliases and functions.
-- Starship initialization.
-- Yazi integration.
-- zoxide initialization.
-- Other managed PowerShell tool integrations.
+Examples of marker identifiers in the repository include:
 
-Each managed section must have unique beginning and ending markers.
+- `BAT_THEME`
+- `EZA`
+- `FZF`
+- `GHOSTSCRIPT`
+- `STARSHIP`
+- `WINUTIL`
+- `ZOXIDE`
 
-Example:
+Each managed section must have a unique beginning and ending marker within its target profile.
 
-```powershell
-# ===== BEGIN FZF CONFIGURATION =====
+**Requirements:**
 
-if (Get-Command fzf -CommandType Application -ErrorAction SilentlyContinue) {
-    $fzfOptionsPath = Join-Path $HOME '.config/fzf/fzf-options.conf'
+- Add the section when it does not exist.
+- Replace only the existing section when updating it.
+- Preserve all content outside the marker boundaries.
+- Validate markers before modifying or removing the section.
+- Avoid duplicate functions, aliases, and environment initialization.
+- Compare the resulting profile with the existing profile before writing.
+- Skip writing when the resulting content is unchanged.
+- Preserve encoding and line endings where practical.
+- Never modify unrelated user-defined functions, aliases, variables, or commands.
 
-    if (Test-Path -LiteralPath $fzfOptionsPath -PathType Leaf) {
-        $env:FZF_DEFAULT_OPTS = (
-            [System.IO.File]::ReadAllText($fzfOptionsPath).Trim()
-        )
-    }
-}
+Ownership is restricted to the content inside the declared marker boundaries.
 
-# ===== END FZF CONFIGURATION =====
-```
+A script must not assume ownership of an entire profile merely because it manages one section inside it.
 
-**Policy:**
+### 4.3 User-Owned Configuration
 
-- Add the managed section when it does not exist.
-- Replace the existing managed section when updating configuration.
-- Preserve all content outside the managed section.
-- Never rewrite unrelated profile content.
-- Never remove user-defined functions, aliases, variables, or commands.
-- Validate markers before modifying the profile.
-- Do not create automatic backups.
-- Compare the existing managed section with the desired section before writing.
-- Avoid rewriting the profile when its resulting content is already current.
-- Preserve the existing profile's encoding and line-ending convention where practical.
-
-Ownership is restricted to the content inside the registered marker boundaries.
-
-### 3.3 User-Owned Configuration
-
-User-owned configuration includes personal files and content that the installer does not explicitly manage.
+User-owned configuration consists of files and content that the repository has not explicitly designated as installer-owned or installer-managed.
 
 Examples include:
 
 - `HETFSCustom.ps1`.
 - User-defined PowerShell functions and aliases.
-- Personal tool configurations.
+- Personal tool configuration files.
 - Custom Yazi plugins and keybindings.
-- Personal Starship configuration.
-- Other manually maintained configuration files.
+- Personal Starship configuration not explicitly assigned to the installer.
+- Manually maintained configuration files.
+- Profile content outside repository-managed markers.
 
-**Policy:**
+**Requirements:**
 
-- Never overwrite user-owned files.
+- Never overwrite user-owned files without explicit authorization.
 - Never remove user-owned content.
-- Never modify user-owned configuration without explicit authorization.
-- Provide integration points rather than taking ownership of personal configuration.
-- Do not assume that a file is installer-owned simply because it exists in a conventional configuration directory.
-- Preserve user-owned configuration across repeated installation and update operations.
+- Never modify personal configuration merely because a tool supports a conventional configuration path.
+- Preserve user customizations during installation and updates.
+- Provide integration points instead of taking ownership of personal configuration.
+- Do not infer ownership from filenames, extensions, directories, or file contents.
 
-### 3.4 Ownership Enforcement
+`HETFSCustom.ps1` is user-owned and must remain outside repository-managed modification and removal operations.
 
-Ownership declarations must be authoritative across all lifecycle operations.
+### 4.4 Whole-File Profile Ownership
 
-Installation, update, verification, repair, and removal scripts must use the same ownership definitions.
+A PowerShell profile can be repository-owned only when the installation workflow explicitly establishes that ownership.
 
-A script must not independently infer ownership from file names, directory locations, extensions, or the presence of existing configuration content.
+This is an exception to the normal managed-section approach.
 
-Ownership changes require an explicit implementation decision and corresponding updates to the resource registry.
+Before replacing an entire profile file, an installer must:
 
-## 4. Managed Resource Registry
+1. Identify the exact profile path.
+2. Determine whether the destination already exists.
+3. Establish whether the existing file is repository-owned.
+4. Refuse to overwrite an existing file of unknown or user-owned status.
+5. Require an explicit installation or migration decision when ownership is ambiguous.
+6. Preserve separate user customization files.
+7. Document any backup or migration behavior.
+8. Verify the resulting profile after installation.
 
-The repository must maintain a centralized declaration of installer-managed resources.
+A profile filename or location does not establish repository ownership.
 
-The registry identifies the resources that installation, update, verification, repair, and removal operations are authorized to manage.
+Scripts must not silently replace an existing user profile with a repository template.
 
-Each resource declaration should specify:
+**Current implementation concern:** `setprofile.ps1` currently copies `Microsoft.PowerShell_profile.ps1` to `$PROFILE.CurrentUserCurrentHost` using `Copy-Item -Force`. The script does not establish ownership of an existing destination before replacement. This must be reviewed and corrected before the whole-file installation workflow can be considered compliant.
 
-- Unique resource identifier.
+### 4.5 Ownership Enforcement
+
+Ownership declarations must remain consistent across installation, update, repair, verification, and removal.
+
+A script must not independently infer ownership from:
+
+- File names.
+- Directory names.
+- File extensions.
+- Conventional configuration paths.
+- The presence of existing configuration content.
+
+Ownership changes require an explicit implementation decision and corresponding updates to the relevant documentation and resource declarations.
+
+## 5. Managed Resource Declarations
+
+Every script must document the resources it creates, modifies, or removes.
+
+At minimum, each declaration must identify:
+
+- Resource identifier.
 - Ownership category.
-- Configuration or profile path.
+- Destination path or profile.
 - Platform applicability.
 - Management strategy.
-- Expected configuration format or encoding, where applicable.
-- Managed marker identifiers, where applicable.
-- Creation and replacement behavior.
-- Verification requirements.
-- Removal behavior.
-- Parent-directory cleanup policy.
+- Managed markers, where applicable.
+- Expected configuration format, where applicable.
+- Verification behavior.
+- Removal behavior, where applicable.
 
-Example:
+A script-local declaration may be used to document these boundaries.
 
-```powershell
-$ManagedResources = @(
-    @{
-        Id        = 'fzf.options'
-        Owner     = 'Installer'
-        Path      = Join-Path $HOME '.config/fzf/fzf-options.conf'
-        Strategy  = 'Replace'
-        Encoding  = 'UTF8'
-    }
-    @{
-        Id        = 'powershell.fzf'
-        Owner     = 'InstallerManaged'
-        Profile   = $PROFILE
-        Strategy  = 'ManagedBlock'
-        MarkerId  = 'FZF'
-    }
-)
-```
+The presence of a script-local declaration does not imply that the repository has a centralized registry.
 
-This example illustrates the registry structure. Actual resource declarations must account for platform-specific paths and configuration ownership.
+### 5.1 Resource Declaration Requirements
 
-**Registry requirements:**
+- Resource identifiers must be unique within their declared scope.
+- Profile sections must have unique marker identifiers.
+- Paths must resolve to the intended destinations.
+- User-owned resources must not be declared installer-owned.
+- Shared parent directories must not be treated as exclusively managed.
+- Removal operations must use the same ownership boundaries as installation.
+- Platform-specific paths and behavior must be declared explicitly.
+- Resource declarations must reflect actual script behavior.
 
-- Resource identifiers must be unique.
-- Resource paths must resolve within their declared management boundaries.
-- User-owned resources must not be registered as installer-owned.
-- Profile sections must reference unique marker identifiers.
-- Removal operations must use registered ownership declarations.
-- Shared parent directories must not be considered installer-owned merely because they contain managed files.
-- Resource declarations must remain consistent across all lifecycle operations.
+### 5.2 Future Centralized Registry
 
-The registry is the authoritative source for determining which resources the repository may create, modify, verify, or remove.
+A centralized registry is the intended long-term source of truth for managed resources.
 
-## 5. Managed Marker Validation
+When implemented, it must provide consistent ownership information to installation, update, verification, repair, and removal operations.
 
-All installer-managed profile sections must have valid, unique marker pairs.
+It should also define resource dependencies, platform applicability, path boundaries, marker identifiers, and cleanup behavior.
 
-### 5.1 Marker Structure
+Until that implementation exists, script-local declarations and documentation must remain accurate and consistent.
+
+## 6. Managed Marker Validation
+
+All installer-managed profile sections must use valid and unique marker pairs.
+
+### 6.1 Marker Structure
 
 Every managed section must follow this structure:
 
@@ -219,282 +297,272 @@ Managed configuration content.
 # ===== END TOOL CONFIGURATION =====
 ```
 
-Each tool must have unique markers.
+The marker identifier must uniquely identify the integration within the target profile.
 
-Examples:
+### 6.2 Validation Requirements
 
-```text
-# ===== BEGIN FZF CONFIGURATION =====
-# ===== END FZF CONFIGURATION =====
+Before modifying or removing a managed section, scripts must verify:
 
-# ===== BEGIN EZA CONFIGURATION =====
-# ===== END EZA CONFIGURATION =====
-
-# ===== BEGIN YAZI CONFIGURATION =====
-# ===== END YAZI CONFIGURATION =====
-```
-
-### 5.2 Validation Requirements
-
-Before modifying or removing managed profile sections, scripts must verify:
-
-1. Both markers are present or both are absent.
+1. Both markers exist or both are absent.
 2. Each marker occurs exactly once.
 3. The beginning marker appears before the ending marker.
 4. Both markers occupy their own lines.
 5. The managed section is structurally complete.
-6. The managed section does not overlap another managed section.
-7. The marker pair belongs to the expected tool integration.
-8. No conflicting or duplicated managed sections exist.
-9. Marker identifiers match the authoritative resource registry.
+6. The section does not overlap another managed section.
+7. The markers identify the expected integration.
+8. No duplicate or conflicting section exists.
+9. Marker identifiers match the script's resource declaration.
 
-Validation must consider every registered managed section in the affected profile.
+Where multiple registered sections exist in the same profile, validation must cover all relevant sections before the profile is modified.
 
-### 5.3 Invalid Marker Handling
+### 6.3 Invalid Marker Handling
 
-The installer must stop the affected profile modification if it encounters:
+A script must stop the affected profile operation when it detects:
 
 - A missing beginning marker when an ending marker exists.
 - A missing ending marker when a beginning marker exists.
 - Duplicate beginning markers.
 - Duplicate ending markers.
 - Reversed marker order.
-- Malformed or overlapping managed sections.
+- Malformed or overlapping sections.
 - Conflicting ownership markers.
-- Marker identifiers that do not match their registered integration.
+- Markers that do not match the expected integration.
 
-The installer must not attempt automatic repair by deleting or reconstructing ambiguous profile content.
+The script must not automatically reconstruct or delete ambiguous profile content.
 
-It must report the problem and allow the user to repair the profile before retrying.
+It must report the affected profile, integration, and marker problem so the user can repair the file before retrying.
 
-Marker validation must complete before any modification to the affected profile file.
-
-### 5.4 Validation Failure
+### 6.4 Validation Failure
 
 When marker validation fails:
 
 - Do not modify the affected profile.
-- Do not remove any managed section from that profile.
-- Do not attempt to reconstruct missing sections.
+- Do not remove any section from that profile.
+- Do not reconstruct missing sections.
 - Do not modify unrelated profile content.
 - Report the affected file and marker identifier.
-- Provide sufficient information for manual diagnosis and repair.
+- Provide enough information for manual diagnosis.
 
-A validation failure affecting one profile must not silently permit partial modifications to other managed sections in that same profile.
+A validation failure must prevent partial modification of other managed sections in the same profile transaction.
 
-## 6. File Modification and Write Strategy
+## 7. File Modification and Write Strategy
 
-### 6.1 Direct Replacement
+### 7.1 Direct Replacement
 
-Installer-owned configuration files use direct replacement.
+Installer-owned configuration files use complete-file replacement when their content differs from the desired state.
 
 The installer must:
 
 1. Generate the complete desired configuration.
-2. Validate the generated content where practical.
-3. Read the existing configuration when present.
-4. Compare the existing content with the desired content.
-5. Skip writing when both contents are identical.
-6. Replace the existing file when the contents differ.
-7. Verify the resulting file when appropriate.
+2. Validate generated content where practical.
+3. Resolve and validate the destination.
+4. Read the existing configuration when present.
+5. Compare current and desired content.
+6. Skip writing when the contents are identical.
+7. Replace the destination when the contents differ.
+8. Verify the resulting file when appropriate.
 
-Existing installer-owned files are replaced without creating automatic backup copies.
+Replacement must not create automatic backup files as part of the standard configuration workflow.
 
-### 6.2 Atomic Writes
+### 7.2 Safe and Atomic Writes
 
-Where supported, configuration updates must use atomic replacement.
+Where supported, configuration updates should use temporary files and safe replacement.
 
 Recommended workflow:
 
 1. Resolve and validate the destination path.
 2. Create a temporary file in the destination directory.
-3. Write the complete new content.
+3. Write the complete desired content.
 4. Flush and complete the write operation.
 5. Validate the temporary file where practical.
-6. Replace the destination file atomically where supported.
+6. Replace the destination using a supported safe replacement operation.
 7. Verify the resulting destination.
 8. Remove any remaining temporary file after success or failure.
 
-Temporary files must not be treated as permanent configuration resources.
+Temporary files must not become permanent configuration resources.
 
-If replacement fails, the implementation must avoid leaving a partially written destination file.
+If replacement fails, the implementation must avoid knowingly leaving a partially written destination.
 
-Atomic replacement does not guarantee protection against every filesystem, operating system, or hardware failure.
+Atomic replacement is not guaranteed across every filesystem, operating system, storage device, or failure condition. Where it is unavailable, scripts must use the safest supported alternative and report relevant limitations.
 
-Where atomic replacement is unavailable, scripts must use the safest supported alternative and report the applicable limitation.
+### 7.3 Encoding and Formatting
 
-### 6.3 Encoding and Formatting
+Configuration writers must:
 
-Configuration writers must follow these requirements:
-
-- Use UTF-8 without BOM by default for newly generated configuration files.
+- Use UTF-8 without BOM by default for newly generated files.
 - Detect and preserve existing profile encoding where practical.
 - Preserve CRLF or LF line endings when modifying existing profiles.
 - Avoid unnecessary encoding conversions.
-- Use consistent indentation and formatting.
-- Avoid introducing trailing whitespace or inconsistent newline characters.
-- Preserve relevant file permissions where supported and appropriate.
-- Avoid unnecessary rewrites when generated content is unchanged.
+- Use consistent formatting and indentation.
+- Avoid introducing trailing whitespace.
+- Preserve relevant file permissions where supported.
+- Avoid unnecessary rewrites.
 
 Encoding and newline handling must be explicit rather than dependent on inconsistent runtime defaults.
 
-### 6.4 Change Detection
+### 7.4 Change Detection
 
-Before writing an existing configuration file, scripts must compare its current content with the desired content.
+Before writing an existing resource, scripts must compare its current content with the desired content.
 
-The comparison must account for the intended encoding and formatting.
-
-When both contents are identical:
+When the content is identical:
 
 - Do not rewrite the file.
 - Do not change its modification timestamp unnecessarily.
 - Do not create temporary files unnecessarily.
 - Report that the configuration is already current when useful.
 
-When contents differ, apply the appropriate replacement strategy according to ownership.
+When the content differs, apply the replacement strategy appropriate to its ownership category.
 
-### 6.5 Path and Boundary Validation
+### 7.5 Path and Filesystem Boundary Validation
 
 Before creating, replacing, or removing a resource, scripts must:
 
-- Resolve paths dynamically.
+- Resolve the destination dynamically.
 - Validate the intended destination.
-- Confirm that the destination belongs to the registered resource.
+- Confirm that the resource is within its declared management boundary.
 - Reject unexpected path traversal.
-- Handle symbolic links and reparse points safely.
+- Handle symbolic links and Windows reparse points safely.
 - Avoid following unexpected links outside managed boundaries.
 - Avoid deleting shared parent directories containing unmanaged content.
 
 A conventional configuration directory is not automatically an exclusively managed directory.
 
-## 7. Profile Modification Policy
+## 8. PowerShell Profile Modification
 
-PowerShell profile files may contain both repository-managed and user-maintained content.
+PowerShell profiles can contain both repository-managed and user-maintained content. Scripts must use controlled modifications.
 
-Scripts must therefore use controlled block-level modifications.
+### 8.1 Profile Resolution
 
-### 7.1 Profile Resolution
+Resolve the intended profile dynamically using the appropriate `$PROFILE` property.
 
-The correct profile path must be resolved dynamically using PowerShell's `$PROFILE` variable.
+PowerShell provides different profile paths for different hosts and scopes. The selected property must match the intended installation target.
 
-Scripts must not hardcode user-specific profile paths.
+Scripts must not hardcode user-specific profile paths unless the integration intentionally targets a documented, fixed profile location.
 
-Profile modifications must target the intended PowerShell profile without assuming ownership of the entire profile directory.
+They must not assume ownership of the entire profile directory.
 
-### 7.2 Modification Workflow
+**Current repository distinction:**
 
-The modification workflow is:
+- The main repository profile is `Microsoft.PowerShell_profile.ps1`.
+- `setprofile.ps1` installs that repository profile into the current-host profile path.
+- Several integrations target `$PROFILE.CurrentUserAllHosts`.
+- Some Windows-specific integrations target `Documents\PowerShell\profile.ps1` directly.
 
-1. Resolve the correct profile path using `$PROFILE`.
-2. Read the existing profile content when present.
-3. Discover registered managed sections.
-4. Validate all relevant managed markers.
-5. Abort the affected profile transaction if validation fails.
+These destinations are not interchangeable. Each integration must document its actual target.
+
+### 8.2 Modification Workflow
+
+The required profile modification workflow is:
+
+1. Resolve the intended profile path.
+2. Read the existing profile when present.
+3. Identify the managed sections relevant to the operation.
+4. Validate all relevant marker pairs.
+5. Abort the profile transaction if validation fails.
 6. Generate the desired managed sections.
 7. Construct the complete resulting profile in memory.
 8. Replace existing managed sections or append missing sections.
 9. Preserve all unrelated content.
 10. Compare the resulting profile with the existing content.
-11. Skip writing when both are identical.
+11. Skip writing when the contents are identical.
 12. Write using the approved file-write strategy.
 13. Verify that every expected managed section exists exactly once.
 
-### 7.3 Preservation Requirements
+### 8.3 Preservation Requirements
 
 The installer must not:
 
-- Replace the entire profile with generated content.
+- Replace an entire user-owned profile with generated content.
 - Remove unrelated profile sections.
 - Delete personal profile files.
 - Modify `HETFSCustom.ps1`.
 - Assume ownership of the entire PowerShell profile directory.
-- Append another managed section when a valid section already exists.
-- Rewrite the profile unnecessarily when the desired state is already present.
+- Append another section when a valid managed section already exists.
+- Rewrite the profile unnecessarily.
 - Change unrelated profile encoding or line endings unnecessarily.
 
 Content outside managed marker boundaries must remain unchanged.
 
 Where practical, preservation should be verified at the byte level for unaffected content.
 
-### 7.4 Profile Transaction Boundaries
+### 8.4 Profile Transaction Boundaries
 
-All registered managed sections within one profile must be validated before that profile is modified.
+All relevant managed sections within one profile must be validated before that profile is modified.
 
-The complete resulting profile must be generated and validated in memory before committing the update.
+The complete resulting profile must be generated and validated before committing the update.
 
-If the resulting profile cannot be written successfully, the implementation must avoid leaving a partially updated profile.
+If the resulting profile cannot be written successfully, the implementation must avoid knowingly leaving a partially updated profile.
 
 A profile update is one logical transaction, even when it modifies multiple managed sections.
 
-## 8. Idempotent Installation and Update Behavior
+## 9. Idempotent Installation and Update Behavior
 
-All setup and update scripts must implement idempotent execution.
+Installation and configuration scripts must implement idempotent execution.
 
-Idempotency means that running an installation or configuration script repeatedly produces the same intended configuration state without introducing additional changes when the system is already correctly configured.
+Idempotency means that repeated execution produces the same intended configuration state without accumulating duplicates or unnecessary modifications.
 
-### 8.1 Desired-State Management
+### 9.1 Desired-State Management
 
-Each installer must define the desired configuration state for the resources it owns.
+Each installer must define the desired state of the resources it owns.
 
 The installer must:
 
 1. Discover the current system state.
-2. Identify installer-owned and user-owned resources.
-3. Load the authoritative resource registry.
-4. Validate existing managed profile sections.
-5. Generate the desired configuration.
-6. Compare current and desired states.
-7. Apply only the changes required to reach the desired state.
-8. Verify the resulting state.
+2. Identify the resources it is authorized to manage.
+3. Validate existing managed profile sections.
+4. Generate the desired configuration.
+5. Compare current and desired states.
+6. Apply only the necessary changes.
+7. Verify the resulting state.
 
-The installer must not assume that every installation starts from a clean system.
+Scripts must not assume that every installation starts from a clean system.
 
-It must account for existing installations, existing configuration files, previous setup executions, and partially completed installations.
+They must account for existing installations, previous executions, and partially completed operations.
 
-### 8.2 Repeated Execution
+### 9.2 Repeated Execution
 
 Running an installer multiple times must not:
 
 - Create duplicate profile sections.
 - Append duplicate aliases or functions.
-- Duplicate environment-variable initialization.
-- Reinstall already available dependencies unnecessarily.
+- Duplicate environment initialization.
+- Reinstall dependencies unnecessarily.
 - Rewrite unchanged configuration files.
-- Rewrite unchanged PowerShell profiles.
+- Rewrite unchanged profiles.
 - Accumulate temporary files.
-- Create automatic backup files.
+- Create unapproved backup files.
 - Remove user-owned content.
 - Introduce conflicting configuration entries.
 
 Repeated execution must converge on the same desired state.
 
-### 8.3 File Creation and Replacement
+### 9.3 File Creation and Replacement
 
 | Current state | Expected behavior |
 |---|---|
-| Configuration file does not exist | Create the desired file. |
+| Configuration file does not exist | Create the desired file when the resource is installer-owned. |
 | Installer-owned configuration exists and is current | Skip writing. |
-| Installer-owned configuration exists and differs | Replace with the desired content. |
-| Installer-owned configuration contains obsolete settings | Replace the complete file with the desired content. |
-| User-owned configuration exists | Preserve it. |
-| Configuration directory does not exist | Create the required directory. |
-| Configuration directory already exists | Reuse it without unnecessary changes. |
-| Destination is an unexpected symbolic link | Reject the operation or handle it through an explicitly approved policy. |
+| Installer-owned configuration exists and differs | Replace it with the desired content. |
+| Installer-owned configuration contains obsolete settings | Replace the complete file. |
+| User-owned configuration exists | Preserve it unless explicit authorization is provided. |
+| Configuration directory does not exist | Create only the required directory. |
+| Configuration directory already exists | Reuse it. |
+| Destination is an unexpected symbolic link or reparse point | Reject the operation unless an explicit policy authorizes it. |
 
-### 8.4 Profile Integration
+### 9.4 Profile Integration
 
 | Current state | Expected behavior |
 |---|---|
-| Managed block does not exist | Add the managed block once. |
-| Managed block exists and is current | Skip writing. |
-| Managed block exists and differs | Replace only the managed block. |
-| Managed block is duplicated | Stop and report an error. |
-| Beginning marker is missing | Stop and report an error when the ending marker exists. |
-| Ending marker is missing | Stop and report an error when the beginning marker exists. |
+| Managed section does not exist | Add the section once. |
+| Managed section exists and is current | Skip writing. |
+| Managed section exists and differs | Replace only the managed section. |
+| Managed section is duplicated | Stop and report an error. |
+| Beginning marker is missing | Stop when the ending marker exists. |
+| Ending marker is missing | Stop when the beginning marker exists. |
 | User-owned content exists outside markers | Preserve it. |
-| Multiple installation executions occur | Maintain exactly one valid managed block. |
+| Installer runs repeatedly | Maintain exactly one valid managed section. |
 
-### 8.5 Dependency Installation
+### 9.5 Dependency Installation
 
 Dependency installation must also be idempotent.
 
@@ -503,76 +571,77 @@ Scripts must:
 - Detect existing executables before installation.
 - Verify that detected executables are usable.
 - Verify required versions where applicable.
-- Avoid reinstalling dependencies that already meet the required version.
+- Avoid reinstalling dependencies that already meet requirements.
 - Install only missing or explicitly outdated dependencies.
-- Avoid repeatedly installing a package after a successful installation.
 - Verify installation results.
 - Report failed or unavailable dependencies without falsely reporting success.
-- Respect platform-specific package-management support.
+- Respect platform-specific package-manager support.
 - Avoid assuming that package installation succeeded merely because the package manager returned control.
 
-Executable discovery and dependency version validation must be separate checks.
+Executable discovery and dependency version validation are separate checks.
 
-### 8.6 Configuration Drift
+An executable's availability does not prove its package provenance or that it meets the required version.
 
-Configuration drift occurs when the current configuration differs from the desired configuration.
+### 9.6 Configuration Drift
 
-The installer must handle drift according to ownership.
+Configuration drift occurs when a managed resource differs from its declared desired state.
 
-**Installer-owned files:**
+Handle drift according to ownership:
 
-Replace modified content with the desired configuration when an update is executed.
+**Installer-owned files**
 
-**Installer-managed profile sections:**
+Replace modified content with the desired configuration when the installer is executed.
+
+**Installer-managed profile sections**
 
 Replace only the content inside valid managed markers.
 
-**User-owned files and content:**
+**User-owned files and content**
 
 Preserve without modification.
 
-The installer must never treat a manually modified user-owned file as installer-owned simply because it occupies a familiar configuration path.
+A manually modified user-owned file must never be treated as installer-owned merely because it occupies a familiar configuration path.
 
-### 8.7 Partial Installation Recovery
+### 9.7 Partial Installation Recovery
 
 An installation may stop because of a missing dependency, permission error, interrupted process, or filesystem failure.
 
 Subsequent executions must:
 
 1. Rediscover the current system state.
-2. Identify which installation steps completed successfully.
+2. Inspect which operations completed successfully.
 3. Reuse existing valid resources.
 4. Retry incomplete operations where appropriate.
-5. Avoid duplicating previously completed configuration.
+5. Avoid duplicating completed configuration.
 6. Preserve unrelated files and user content.
 7. Verify the final state.
 
-Installation scripts must not rely exclusively on an earlier execution's success or failure status to determine the current system state.
+Recovery must be based on actual resource inspection and desired-state comparison, not solely on an earlier execution's exit status.
 
-Recovery must be based on actual resource inspection and desired-state comparison.
+### 9.8 Concurrency Protection
 
-### 8.8 Concurrency Protection
+Scripts that modify shared resources should prevent conflicting concurrent operations.
 
-Installation, update, repair, and removal operations must protect shared managed resources against conflicting concurrent modifications.
+The long-term implementation should provide:
 
-Scripts should:
+- A consistent locking strategy.
+- Appropriate lock scope.
+- A reasonable lock timeout.
+- Clear lock acquisition failure messages.
+- Reliable lock release after success or failure.
+- Recovery from abandoned lock state.
 
-- Acquire an appropriate lock before modifying shared resources.
-- Use a consistent locking strategy across lifecycle operations.
-- Apply a reasonable lock timeout.
-- Report lock acquisition failures clearly.
-- Release locks after successful or unsuccessful operations.
-- Avoid leaving stale locks that permanently prevent subsequent execution.
+Concurrency protection must account for supported operating systems and filesystem behavior.
 
-Concurrency protection must account for the supported operating systems and filesystem behavior.
+Until a shared locking mechanism exists, scripts must not claim repository-wide concurrency protection.
 
-### 8.9 Dry-Run Support
+### 9.9 Dry-Run Support
 
 Lifecycle scripts that modify or remove resources should support PowerShell's `SupportsShouldProcess` functionality where applicable.
 
-Implementations should provide `-WhatIf` and `-Confirm` behavior for applicable operations.
+Applicable scripts should provide `-WhatIf` and `-Confirm` behavior.
 
-Dry-run execution must report:
+Dry-run execution must accurately report:
 
 - Configuration files that would be created.
 - Installer-owned files that would be replaced.
@@ -583,103 +652,106 @@ Dry-run execution must report:
 
 A dry run must not perform the modifications it reports.
 
-### 8.10 Idempotency Verification
+Scripts that do not currently support `SupportsShouldProcess` must not advertise `-WhatIf` or `-Confirm` support.
 
-Every installation and update script must be tested for repeated execution.
+### 9.10 Idempotency Verification
 
-At minimum, verification must cover:
+Installation and configuration scripts must be tested for repeated execution.
+
+Relevant tests should cover:
 
 - First execution on a clean configuration.
 - Second execution without changes.
 - Subsequent executions without changes.
-- Execution after modifying an installer-owned configuration file.
-- Execution after modifying content outside a managed profile section.
-- Execution with an existing valid managed block.
-- Execution with duplicated or malformed markers.
-- Execution after an interrupted installation.
-- Execution when required dependencies are unavailable.
-- Execution during a conflicting concurrent operation.
-- Dry-run execution.
+- Drift in an installer-owned configuration file.
+- Changes to content outside a managed profile section.
+- An existing valid managed section.
+- Duplicated or malformed markers.
+- An interrupted installation.
+- Missing or unavailable dependencies.
+- Conflicting concurrent operations where locking is implemented.
+- Dry-run execution where supported.
 
 Expected results:
 
 - No duplicate managed sections.
 - No unnecessary file modifications.
-- No automatic backups.
+- No unapproved backups.
 - No unexpected changes to user-owned content.
 - Correct replacement of installer-owned configuration.
-- Correct recovery from incomplete installation states.
-- Safe handling of concurrent operations.
+- Safe handling of incomplete operations.
 - Consistent final configuration across repeated executions.
 
-## 9. Removal and Cleanup Policy
+Tests must distinguish implemented capabilities from future requirements.
 
-Uninstallation must follow the same ownership boundaries as installation.
+## 10. Removal and Cleanup Policy
 
-Removal operations must also be idempotent.
+Removal operations must follow the same ownership boundaries as installation.
 
-### 9.1 Installer-Owned Configuration
+Removal must also be idempotent.
 
-The uninstaller may remove files explicitly registered as installer-owned.
+### 10.1 Installer-Owned Configuration
 
-Expected behavior:
+A removal script may remove files explicitly declared as installer-owned.
 
-- Remove existing installer-owned files.
-- Skip files that have already been removed.
+It must:
+
 - Verify ownership and resolved paths before deletion.
-- Avoid deleting unrelated files in shared configuration directories.
-- Remove directories only when explicitly managed and empty, unless broader cleanup is explicitly authorized.
+- Skip files that are already absent.
+- Avoid deleting unrelated files in shared directories.
+- Remove directories only when explicitly managed and empty, unless broader cleanup is authorized.
 - Report resources that cannot be safely removed.
 - Avoid following unexpected symbolic links or reparse points outside managed boundaries.
 
-### 9.2 Installer-Managed Profile Sections
+### 10.2 Installer-Managed Profile Sections
 
-The uninstaller may remove valid managed sections using their registered marker pairs.
+A removal script may remove valid managed sections using their declared marker pairs.
 
-Expected behavior:
+It must:
 
-- Remove the managed section when it exists and passes validation.
+- Validate markers before removal.
+- Remove the section only when it exists and passes validation.
 - Skip removal when the section is already absent.
-- Preserve all content outside the managed section.
+- Preserve content outside the section.
 - Remove exactly one valid section.
 - Stop if markers are malformed or duplicated.
-- Validate all relevant sections before modifying the affected profile.
+- Validate all relevant sections before modifying the profile.
 - Skip writing when the resulting profile is unchanged.
 
-### 9.3 User-Owned Configuration
+### 10.3 User-Owned Configuration
 
-The uninstaller must preserve all user-owned files and content.
+Removal must preserve all user-owned files and content.
 
 This includes personal profiles, custom functions, aliases, plugins, themes, and configuration files that are not explicitly owned by the repository.
 
-### 9.4 Restricted Cleanup
+### 10.4 Restricted Cleanup
 
-The uninstaller must never:
+Removal scripts must never:
 
 - Delete an entire user configuration directory without explicit authorization.
-- Remove unrelated files in shared configuration directories.
-- Delete the complete PowerShell profile.
+- Remove unrelated files from shared configuration directories.
+- Delete a complete user-owned PowerShell profile.
 - Remove `HETFSCustom.ps1`.
-- Delete modified or untracked resources outside its ownership registry.
+- Delete untracked or user-owned resources.
 - Remove user-owned plugins, themes, or customizations.
 - Follow unexpected filesystem links to delete resources outside managed boundaries.
 
-If managed markers are invalid, the uninstaller must stop the affected profile cleanup rather than risk removing unrelated content.
+If managed markers are invalid, the script must stop the affected profile cleanup.
 
-### 9.5 Repeated Removal
+### 10.5 Repeated Removal
 
-Running the uninstaller multiple times must produce a consistent result.
+Running a removal operation multiple times must produce a consistent result.
 
-After the first successful removal:
+After successful removal:
 
-- Installer-owned files should already be absent.
-- Managed profile sections should already be absent.
+- Installer-owned files should be absent.
+- Managed profile sections should be absent.
 - User-owned files should remain untouched.
-- Subsequent executions should not produce destructive side effects.
 - Missing managed resources should be treated as already removed.
-- Empty managed directories may be removed according to the declared cleanup policy.
+- Empty managed directories may be removed according to their declared cleanup policy.
+- Subsequent executions must not produce destructive side effects.
 
-### 9.6 Removal Verification
+### 10.6 Removal Verification
 
 After removal, scripts should verify:
 
@@ -690,141 +762,145 @@ After removal, scripts should verify:
 - Shared configuration directories remain intact.
 - No unexpected temporary files remain.
 
-## 10. Tool Configuration Compliance
+The current repository does not provide a centralized removal workflow for all integrations. Each script must document whether removal is supported.
 
-The policy applies consistently to all managed tools.
+## 11. Current Tool Integration Inventory
 
-| Tool | Configuration ownership | Profile integration |
-|---|---|---|
-| fzf | Installer-owned options and theme files | Managed environment block |
-| bat | Installer-owned configuration where applicable | Managed integration block |
-| eza | Installer-owned configuration where applicable | Managed aliases and functions |
-| Starship | Explicitly designated installer-owned configuration | Managed initialization block |
-| Yazi | Explicitly designated installer-owned configuration | Managed integration block |
-| zoxide | Installer-owned configuration where applicable | Managed initialization block |
-| Other tools | Defined individually in the resource registry | Managed block where required |
+The following inventory reflects the repository structure reviewed for this policy.
+
+It identifies existing scripts and their declared scope. It does not certify that every script already satisfies every policy requirement.
+
+| Integration | Repository script | Declared platform scope | Current responsibility and ownership boundary |
+|---|---|---|---|
+| bat | `scripts/windows/bat-config.ps1` | Windows, Linux, macOS | Maintains bat configuration and Catppuccin theme files; manages a `BAT_THEME` profile section. |
+| eza | `scripts/windows/eza-config.ps1` | Windows | Installs or upgrades eza through WinGet, manages the theme file, and maintains a profile section. Its `-Force` option permits replacement of a differing theme file. |
+| fzf | `scripts/windows/fzf-config.ps1` | Windows, Linux, macOS | Maintains fzf options and a profile section. WinGet dependency installation is Windows-specific. |
+| Ghostscript | `scripts/windows/ghostscript-config.ps1` | Windows | Adds a Ghostscript profile integration. It does not install or update Ghostscript. |
+| Git | `scripts/windows/git-config.ps1` | Windows | Configures declared Git settings, identity, optional Delta integration, and aliases. It does not directly replace `.gitconfig` or modify PowerShell profiles. |
+| Nerd Fonts | `scripts/windows/nerdfonts-install.ps1` | Windows | Downloads, verifies, extracts, and installs selected Nerd Font families for the current user. |
+| Starship | `scripts/windows/starship-config.ps1` | Windows, Linux, macOS | Maintains a Starship configuration file and a managed all-hosts profile section. |
+| WinUtil | `scripts/windows/winutil.ps1` | Windows | Maintains the WinUtil profile section and its declared commands. |
+| zoxide | `scripts/windows/zoxide-config.ps1` | Windows profile path | Maintains a zoxide profile section and its helper commands. |
+
+The `scripts/windows/` directory name does not establish that every script is Windows-only. Platform support is determined by each script's actual validation, paths, dependencies, and implementation.
+
+### 11.1 Inventory Boundaries
+
+The following distinctions are important:
+
+- Yazi is not an active repository integration because a Yazi configuration script is not present in the current repository structure.
+- fzf documents compatibility with Yazi, but this does not make Yazi an installer-managed resource.
+- Git configuration is performed through Git configuration operations rather than direct replacement of `.gitconfig`.
+- Ghostscript configuration assumes Ghostscript is already installed.
+- WinUtil integration provides PowerShell commands; it does not manage the WinUtil application installation.
+- Nerd Fonts installation manages selected font files and related Windows font registration.
+- Starship and bat declare cross-platform support, but their behavior must still be verified on each supported platform.
+
+### 11.2 Integration Documentation
+
+For every integration, documentation must define:
+
+- Ownership category.
+- Managed configuration paths.
+- Managed profile markers, where applicable.
+- Desired configuration state.
+- Installation and update behavior.
+- Dependency requirements.
+- Platform applicability.
+- Verification requirements.
+- Removal behavior, where supported.
+- Known limitations.
 
 A tool must not overwrite a user-owned configuration file merely because the tool supports a conventional configuration path.
 
-Where personal customization is required, provide an explicit override or separate customization file.
+Personal customization must use a separate file, an explicit override, or another documented integration point.
 
-Every tool integration must define:
+## 12. Implementation Requirements
 
-- Its ownership category.
-- Its configuration paths.
-- Its managed profile markers, where applicable.
-- Its desired configuration state.
-- Its installation and update behavior.
-- Its dependency requirements.
-- Its verification requirements.
-- Its removal behavior.
+### 12.1 Platform and Runtime
 
-All tool integrations must implement the same ownership and idempotency principles through shared configuration-management functions.
-
-## 11. Implementation Requirements
-
-Every installation, configuration, update, repair, verification, and removal script must follow these requirements:
-
-### 11.1 Platform and Runtime
-
-- Use PowerShell 7.0+ exclusively.
-- Support Windows, Linux, and macOS where the relevant tool supports those platforms.
-- Resolve paths dynamically rather than hardcoding user directories.
+- Use PowerShell 7.0 or later.
+- Support Windows, Linux, and macOS only where the relevant tool and script support those platforms.
+- Resolve paths dynamically where the target is host- or user-dependent.
 - Use platform-appropriate filesystem and package-management operations.
-- Keep normal PowerShell profile startup lightweight.
+- Keep normal profile startup lightweight.
+- Do not perform installation, downloads, repository updates, or other network operations automatically during profile startup.
 
-### 11.2 Ownership and Resource Management
+Platform support must be declared per integration. Repository-level cross-platform goals do not mean every script supports every operating system.
 
-- Declare the ownership of every file and directory the repository creates, updates, or removes.
-- Maintain an authoritative resource registry.
-- Use shared configuration-management functions.
+### 12.2 Ownership and Resource Management
+
+- Declare the ownership of every resource a script creates, updates, or removes.
+- Use consistent resource identifiers and marker names.
 - Separate installation responsibilities from profile initialization.
-- Never infer ownership solely from conventional configuration paths.
+- Never infer ownership solely from conventional paths.
+- Keep resource declarations consistent across lifecycle operations.
 
-### 11.3 File and Profile Safety
+### 12.3 File and Profile Safety
 
 - Validate managed markers before profile modifications.
-- Use direct replacement for installer-owned files.
+- Use direct replacement for explicitly installer-owned files.
 - Preserve unmanaged profile content.
-- Avoid automatic backup creation.
-- Use atomic writes where practical.
+- Avoid automatic backups in standard configuration replacement workflows.
+- Use safe writes and atomic replacement where practical.
 - Preserve appropriate encoding and line endings.
 - Compare current and desired configuration before writing.
-- Skip unnecessary file modifications.
-- Protect managed resources against concurrent modifications.
-- Reject operations that cross declared ownership boundaries.
+- Skip unnecessary modifications.
+- Reject operations outside declared ownership boundaries.
 
-### 11.4 Lifecycle Management
+### 12.4 Lifecycle Management
 
 - Avoid duplicate profile sections, aliases, functions, and environment initialization.
 - Detect existing dependencies before installation.
 - Verify dependency availability and required versions.
-- Recover safely from partially completed installations.
-- Make installation, update, repair, and removal operations idempotent.
-- Support dry-run execution for applicable lifecycle operations.
-- Verify resource state after successful operations.
+- Recover safely from incomplete operations.
+- Make supported installation, update, repair, and removal operations idempotent.
+- Support dry-run execution where applicable.
+- Verify important resource state after successful operations.
 
-### 11.5 Error Handling and Verification
+### 12.5 Error Handling and Verification
 
 - Provide meaningful error messages.
 - Report resource conflicts and ownership violations.
-- Stop operations when marker validation fails.
+- Stop when marker validation fails.
 - Avoid destructive operations outside managed boundaries.
 - Clean up temporary files after successful or unsuccessful writes.
 - Verify actual filesystem state rather than relying solely on command exit codes.
-- Ensure repeated execution produces the same intended state.
+- Report unsupported operations and platform limitations accurately.
 
-## 12. Policy Summary
+## 13. Related Repository Documentation
 
-The configuration management model is based on three ownership rules and one execution guarantee.
+The following documents define related project practices and implementation details.
 
-**Installer-owned files:** Replace directly when necessary. Skip writing when already current. Do not create automatic backups.
+| Document | Repository path | Purpose |
+|---|---|---|
+| Contribution guide | [`Contributing.md`](../../Contributing.md) | Defines contribution requirements, development standards, and validation practices. |
+| PowerShell customization guide | [`HETFScustom.md`](HETFScustom.md) | Documents supported personal customization points and profile overrides. |
+| Setup and profile tools guide | [`setup-profil-tools.md`](setup-profil-tools.md) | Documents setup behavior, installed tools, and related installation responsibilities. |
+| PowerShell tools inventory | [`00-pwsh-profile-tools.md`](../guides/tools/00-pwsh-profile-tools.md) | Lists the tools supported by the profile setup. |
+| bat configuration guide | [`bat-config.md`](../guides/tools/bat-config.md) | Documents the bat integration. |
+| fzf configuration guide | [`fzf-config.md`](../guides/tools/fzf-config.md) | Documents the fzf integration. |
 
-**Installer-managed profile sections:** Validate registered markers and update only the managed sections. Preserve all unrelated content.
+The contribution guide is the entry point for repository development standards. This policy is the authoritative reference for configuration ownership and lifecycle safety.
 
-**User-owned files and content:** Preserve without modification unless explicitly authorized.
+When an implementation changes ownership, managed resources, profile markers, or lifecycle behavior, update this policy and the relevant integration documentation.
 
-**Idempotent execution:** Installation, configuration, updates, repair, verification, and removal must be safe to execute repeatedly without accumulating duplicates, unnecessary changes, backups, or unintended side effects.
+## 14. Policy Summary
 
-The resource registry defines ownership. Shared management functions enforce it. Marker validation protects profile boundaries. Change detection minimizes unnecessary writes. Atomic replacement protects file integrity where supported. Verification confirms the resulting state.
+The configuration management model follows three ownership rules and one execution guarantee.
 
-Automatic backups are not part of the standard installation, update, or removal workflow.
+**Installer-owned files:** Replace the complete file when authorized and necessary. Skip writing when current. Do not create automatic backups as part of standard configuration replacement.
 
-These rules apply consistently across all tools managed by `powershell-profile` and establish the foundation for predictable installation, configuration, updates, verification, recovery, and removal.Every installation, configuration, update, and removal script must follow these requirements:
+**Installer-managed profile sections:** Validate marker pairs and update only the managed sections. Preserve all unrelated content.
 
-- Use PowerShell 7.0+.
-- Resolve paths dynamically rather than hardcoding user directories.
-- Declare the ownership of every file it creates, updates, or removes.
-- Separate installation responsibilities from profile initialization.
-- Keep normal profile startup lightweight.
-- Validate managed markers before profile modifications.
-- Use direct replacement for installer-owned files.
-- Preserve unmanaged profile content.
-- Avoid automatic backup creation.
-- Use atomic writes where practical.
-- Compare current and desired configuration before writing.
-- Skip unnecessary file modifications.
-- Avoid duplicate profile sections, aliases, functions, and environment initialization.
-- Detect existing dependencies before installation.
-- Recover safely from partially completed installations.
-- Make installation, update, and removal operations idempotent.
-- Provide meaningful error messages.
-- Verify configuration after installation.
-- Avoid destructive operations outside managed boundaries.
-- Ensure repeated execution produces the same intended state.
+**User-owned files and content:** Preserve without modification unless the user explicitly authorizes a change.
 
-## 11. Policy Summary
+**Idempotent execution:** Installation, configuration, updates, repair, verification, and removal must produce predictable results when repeated without accumulating duplicates, unnecessary changes, or unintended side effects.
 
-The configuration management model is based on three ownership rules and one execution guarantee.
+Resource declarations establish management boundaries. Marker validation protects profile content. Change detection minimizes unnecessary writes. Safe replacement protects file integrity where supported. Verification confirms the resulting state.
 
-**Installer-owned files:** Replace directly when necessary. Skip writing when already current.
+A centralized registry, shared management functions, and cross-script concurrency controls remain future architectural objectives until implemented and verified.
 
-**Installer-managed profile sections:** Validate markers and update only the managed section. Preserve all unrelated content.
+Existing scripts must be reviewed against this policy. Their presence in the repository is not evidence of full compliance.
 
-**User-owned files and content:** Preserve without modification unless explicitly authorized.
-
-**Idempotent execution:** Installation, configuration, updates, and removal must be safe to execute repeatedly without accumulating duplicates, unnecessary changes, backups, or unintended side effects.
-
-Automatic backups are not part of the standard installation or update workflow.
-
-These rules apply consistently across all tools managed by `powershell-profile` and establish the foundation for predictable installation, configuration, updates, verification, recovery, and removal.
+These rules establish the ownership and safety foundation for current and future integrations maintained by `powershell-profile`.
