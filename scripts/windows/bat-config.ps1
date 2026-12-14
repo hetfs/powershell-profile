@@ -1,45 +1,118 @@
 #Requires -Version 7.0
 
-# ============================================================
-# Bat + Catppuccin Setup
-# Delta optional, with less fallback
-# Windows-first, CI-safe, idempotent
-# ============================================================
+<#
+.SYNOPSIS
+    Installs and configures bat with the Catppuccin Mocha theme.
+
+.DESCRIPTION
+    Provides PowerShell 7+ bat configuration for Windows, Linux,
+    and macOS.
+
+    Responsibilities:
+      - Discover bat and batcat executables.
+      - Install bat through WinGet on Windows when necessary.
+      - Maintain the Catppuccin Mocha theme.
+      - Maintain an installer-owned bat configuration file.
+      - Configure BAT_THEME in the current user's all-hosts profile.
+      - Use Delta as the optional bat pager, with less as fallback.
+      - Verify installation and configuration.
+
+    Configuration ownership:
+      - bat/config is installer-owned.
+      - Catppuccin theme file is installer-owned.
+      - The marked PowerShell profile section is installer-managed.
+      - All content outside the managed profile section is user-owned.
+
+    Safety and idempotency:
+      - Does not create automatic backups.
+      - Replaces installer-owned files when their desired content changes.
+      - Updates only the managed profile section.
+      - Preserves unrelated profile content.
+      - Validates profile markers before modifying the profile.
+      - Avoids unnecessary writes and cache rebuilds.
+      - Uses temporary files and atomic replacement where supported.
+      - Supports -WhatIf and -Confirm.
+
+.PARAMETER SkipToolInstallation
+    Skip automatic installation of bat through WinGet.
+
+.NOTES
+    Requires PowerShell 7.0 or later.
+
+    Supported platforms:
+      - Windows
+      - Linux
+      - macOS
+
+    Configuration:
+      ~/.config/bat/config
+      ~/.config/bat/themes/Catppuccin Mocha.tmTheme
+
+    Environment:
+      BAT_THEME
+
+    Profile:
+      $PROFILE.CurrentUserAllHosts
+
+    Optional pager:
+      Delta, with less as fallback.
+#>
+
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+param(
+    [switch]$SkipToolInstallation
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-
-# ------------------------------------------------------------
+# ============================================================
 # 1. CONFIGURATION
-# ------------------------------------------------------------
+# ============================================================
 
-$BatPackageId = 'sharkdp.bat'
+$script:Config = @{
+    PackageId     = 'sharkdp.bat'
+    RepositoryUrl = 'https://github.com/sharkdp/bat'
+    ReleaseUrl    = 'https://github.com/sharkdp/bat/releases'
 
-$BatRepositoryUrl = 'https://github.com/sharkdp/bat'
-$BatReleaseUrl = 'https://github.com/sharkdp/bat/releases'
+    ThemeUrl = (
+        'https://raw.githubusercontent.com/catppuccin/bat/main/themes/Catppuccin%20Mocha.tmTheme'
+    )
 
-$CatppuccinThemeUrl = (
-    'https://github.com/catppuccin/bat/raw/main/themes/Catppuccin%20Mocha.tmTheme'
-)
+    Directory = Join-Path (
+        Join-Path $HOME '.config'
+    ) 'bat'
 
-$BatConfigDirectory = Join-Path $HOME '.config\bat'
-$BatThemesDirectory = Join-Path $BatConfigDirectory 'themes'
+    ThemeDirectory = Join-Path (
+        Join-Path (
+            Join-Path $HOME '.config'
+        ) 'bat'
+    ) 'themes'
 
-$BatConfigFile = Join-Path $BatConfigDirectory 'config'
+    ConfigFile = Join-Path (
+        Join-Path (
+            Join-Path $HOME '.config'
+        ) 'bat'
+    ) 'config'
 
-$BatThemeName = 'Catppuccin Mocha'
-$BatThemeFile = Join-Path $BatThemesDirectory "$BatThemeName.tmTheme"
+    ThemeName = 'Catppuccin Mocha'
+    Profile   = $PROFILE.CurrentUserAllHosts
 
-$ProfileStartMarker = '# ===== BEGIN BAT_THEME CONFIGURATION ====='
-$ProfileEndMarker = '# ===== END BAT_THEME CONFIGURATION ====='
+    BeginMarker = '# ===== BEGIN BAT_THEME CONFIGURATION ====='
+    EndMarker   = '# ===== END BAT_THEME CONFIGURATION ====='
+}
 
+$script:Config.ThemeFile = Join-Path `
+    $script:Config.ThemeDirectory `
+    "$($script:Config.ThemeName).tmTheme"
 
-# ------------------------------------------------------------
-# 2. UI HELPERS
-# ------------------------------------------------------------
+$script:Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
-$Colors = @{
+# ============================================================
+# 2. LOGGING
+# ============================================================
+
+$script:Colors = @{
     Info    = 'Cyan'
     Success = 'Green'
     Warning = 'Yellow'
@@ -56,7 +129,7 @@ function Write-Status {
         [string]$Type = 'Info'
     )
 
-    $Icons = @{
+    $icons = @{
         Info    = '•'
         Success = '✓'
         Warning = '⚠'
@@ -64,250 +137,434 @@ function Write-Status {
     }
 
     Write-Host (
-        '{0} {1}' -f $Icons[$Type], $Message
-    ) -ForegroundColor $Colors[$Type]
+        '{0} {1}' -f $icons[$Type], $Message
+    ) -ForegroundColor $script:Colors[$Type]
 }
 
-
-function Test-Command {
+function Write-Section {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Name
+        [string]$Title
     )
 
-    return [bool](
-        Get-Command $Name -ErrorAction SilentlyContinue
-    )
+    Write-Host ''
+    Write-Status "=== $Title ===" -Type Info
 }
 
+# ============================================================
+# 3. EXECUTABLE DISCOVERY
+# ============================================================
 
-# ------------------------------------------------------------
-# 3. BAT INSTALLATION
-# ------------------------------------------------------------
+function Get-Application {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$Name
+    )
+
+    foreach ($candidate in $Name) {
+        $application = Get-Command `
+            -Name $candidate `
+            -CommandType Application `
+            -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+
+        if ($application) {
+            return $application
+        }
+    }
+
+    return $null
+}
+
+function Test-Application {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$Name
+    )
+
+    return $null -ne (Get-Application -Name $Name)
+}
+
+function Find-BatExecutable {
+    [CmdletBinding()]
+    param()
+
+    $application = Get-Application -Name @(
+        'bat'
+        'bat.exe'
+        'batcat'
+        'batcat.exe'
+    )
+
+    if ($application) {
+        return $application
+    }
+
+    if ($IsWindows -and $env:LOCALAPPDATA) {
+        $defaultPath = Join-Path `
+            $env:LOCALAPPDATA `
+            'Microsoft\WindowsApps\bat.exe'
+
+        if (Test-Path -LiteralPath $defaultPath -PathType Leaf) {
+            return [pscustomobject]@{
+                Name   = 'bat'
+                Source = $defaultPath
+            }
+        }
+    }
+
+    return $null
+}
+
+function Update-ProcessPath {
+    [CmdletBinding()]
+    param()
+
+    if (-not $IsWindows) {
+        return
+    }
+
+    $directories = [System.Collections.Generic.List[string]]::new()
+
+    if ($env:LOCALAPPDATA) {
+        $directories.Add(
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+        )
+
+        $directories.Add(
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links')
+        )
+    }
+
+    $pathEntries = @(
+        if ($env:PATH) {
+            $env:PATH -split [regex]::Escape(
+                [string][IO.Path]::PathSeparator
+            )
+        }
+    )
+
+    foreach ($directory in $directories) {
+        if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+            continue
+        }
+
+        $normalizedDirectory = $directory.TrimEnd([char[]]@('\', '/'))
+
+        $alreadyPresent = $false
+
+        foreach ($entry in $pathEntries) {
+            if (
+                [string]::Equals(
+                    $entry.TrimEnd([char[]]@('\', '/')),
+                    $normalizedDirectory,
+                    [StringComparison]::OrdinalIgnoreCase
+                )
+            ) {
+                $alreadyPresent = $true
+                break
+            }
+        }
+
+        if (-not $alreadyPresent) {
+            $env:PATH = if ($env:PATH) {
+                "$directory$([IO.Path]::PathSeparator)$env:PATH"
+            }
+            else {
+                $directory
+            }
+
+            $pathEntries += $directory
+        }
+    }
+}
+
+# ============================================================
+# 4. SAFE FILE OPERATIONS
+# ============================================================
+
+function Write-AtomicTextFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Content
+    )
+
+    $directory = Split-Path -Parent $Path
+
+    if ([string]::IsNullOrWhiteSpace($directory)) {
+        throw "Unable to determine the parent directory for: $Path"
+    }
+
+    if (
+        (Test-Path -LiteralPath $Path) -and
+        -not (Test-Path -LiteralPath $Path -PathType Leaf)
+    ) {
+        throw "The target exists but is not a file: $Path"
+    }
+
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $existing = [IO.File]::ReadAllText($Path)
+
+        if ($existing -ceq $Content) {
+            return $false
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+        New-Item `
+            -ItemType Directory `
+            -Path $directory `
+            -Force |
+            Out-Null
+    }
+
+    $temporaryPath = Join-Path $directory (
+        ".$([IO.Path]::GetFileName($Path)).$([guid]::NewGuid().ToString('N')).tmp"
+    )
+
+    try {
+        [IO.File]::WriteAllText(
+            $temporaryPath,
+            $Content,
+            $script:Utf8NoBom
+        )
+
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            [IO.File]::Move($temporaryPath, $Path, $true)
+        }
+        else {
+            [IO.File]::Move($temporaryPath, $Path)
+        }
+
+        return $true
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force
+        }
+    }
+}
+
+function Install-AtomicDownload {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [uri]$Uri,
+
+        [Parameter(Mandatory)]
+        [string]$Destination
+    )
+
+    $directory = Split-Path -Parent $Destination
+
+    if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+        New-Item `
+            -ItemType Directory `
+            -Path $directory `
+            -Force |
+            Out-Null
+    }
+
+    $temporaryPath = Join-Path $directory (
+        ".$([IO.Path]::GetFileName($Destination)).$([guid]::NewGuid().ToString('N')).tmp"
+    )
+
+    try {
+        Invoke-WebRequest `
+            -Uri $Uri `
+            -OutFile $temporaryPath `
+            -ErrorAction Stop
+
+        if (
+            -not (Test-Path -LiteralPath $temporaryPath -PathType Leaf) -or
+            (Get-Item -LiteralPath $temporaryPath).Length -eq 0
+        ) {
+            throw 'The downloaded file is missing or empty.'
+        }
+
+        $themeContent = [IO.File]::ReadAllText($temporaryPath)
+
+        try {
+            [xml]$null = $themeContent
+        }
+        catch {
+            throw 'The downloaded theme is not valid XML.'
+        }
+
+        $newHash = (
+            Get-FileHash -LiteralPath $temporaryPath -Algorithm SHA256
+        ).Hash
+
+        if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+            $existingHash = (
+                Get-FileHash -LiteralPath $Destination -Algorithm SHA256
+            ).Hash
+
+            if ($existingHash -eq $newHash) {
+                return $false
+            }
+
+            [IO.File]::Move($temporaryPath, $Destination, $true)
+        }
+        else {
+            [IO.File]::Move($temporaryPath, $Destination)
+        }
+
+        return $true
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force
+        }
+    }
+}
+
+# ============================================================
+# 5. BAT INSTALLATION
+# ============================================================
 
 function Install-Bat {
     [CmdletBinding()]
     param()
 
-    Write-Status 'Installing bat...' -Type Info
-
-    if (-not (Test-Command 'winget')) {
+    if (-not $IsWindows) {
         throw @"
-No supported package manager was found.
+bat is not installed.
 
-Install bat manually:
-$BatReleaseUrl
+Install bat using your platform's package manager or download a release:
+$($script:Config.ReleaseUrl)
 "@
     }
 
-    & winget install `
-        --id $BatPackageId `
+    $winget = Get-Application -Name @('winget', 'winget.exe')
+
+    if (-not $winget) {
+        throw @"
+WinGet is unavailable.
+
+Install bat manually:
+$($script:Config.ReleaseUrl)
+"@
+    }
+
+    Write-Status 'Installing bat through WinGet...' -Type Info
+
+    & $winget.Source install `
+        --id $script:Config.PackageId `
+        --exact `
         --source winget `
         --accept-package-agreements `
         --accept-source-agreements `
         --silent
 
     if ($LASTEXITCODE -ne 0) {
-        throw "winget installation failed with exit code $LASTEXITCODE."
+        throw "WinGet installation failed with exit code $LASTEXITCODE."
     }
 
-    Write-Status 'Bat installation completed.' -Type Success
+    Update-ProcessPath
+
+    if (-not (Find-BatExecutable)) {
+        throw (
+            'bat installation completed, but its executable could not be located. ' +
+            'Restart PowerShell and run the setup again.'
+        )
+    }
+
+    Write-Status 'bat installation completed.' -Type Success
 }
 
-
-function Find-BatExecutable {
-    [CmdletBinding()]
-    param()
-
-    # Check the current PATH.
-    $Command = Get-Command `
-        'bat.exe' `
-        -CommandType Application `
-        -ErrorAction SilentlyContinue
-
-    if ($Command) {
-        return $Command.Source
-    }
-
-    # Check the default WindowsApps installation location.
-    $DefaultPath = Join-Path `
-        $env:LOCALAPPDATA `
-        'Microsoft\WindowsApps\bat.exe'
-
-    if (Test-Path -LiteralPath $DefaultPath -PathType Leaf) {
-        $WindowsAppsDirectory = Split-Path $DefaultPath -Parent
-        $PathEntries = $env:PATH -split ';'
-
-        if ($WindowsAppsDirectory -notin $PathEntries) {
-            $env:PATH = "$WindowsAppsDirectory;$env:PATH"
-        }
-
-        return $DefaultPath
-    }
-
-    throw @"
-bat.exe was installed but could not be located.
-
-Restart PowerShell to refresh PATH, then run this script again.
-"@
-}
-
-
-# ------------------------------------------------------------
-# 4. BAT CONFIGURATION DIRECTORY
-# ------------------------------------------------------------
-
-function Get-BatConfigDir {
-    [CmdletBinding()]
-    param()
-
-    if (-not (Test-Path -LiteralPath $BatConfigDirectory -PathType Container)) {
-        New-Item `
-            -ItemType Directory `
-            -Path $BatConfigDirectory `
-            -Force |
-            Out-Null
-    }
-
-    return $BatConfigDirectory
-}
-
-
-# ------------------------------------------------------------
-# 5. CATPPUCCIN MOCHA THEME
-# ------------------------------------------------------------
+# ============================================================
+# 6. CATPPUCCIN MOCHA THEME
+# ============================================================
 
 function Install-CatppuccinTheme {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$BatCmd
+        [string]$BatCommand
     )
 
-    Write-Status 'Installing Catppuccin Mocha theme...' -Type Info
+    Write-Section 'Catppuccin Mocha theme'
 
-    $ConfigDirectory = Get-BatConfigDir
+    Write-Status 'Checking Catppuccin Mocha theme...' -Type Info
 
-    New-Item `
-        -ItemType Directory `
-        -Path $BatThemesDirectory `
-        -Force |
-        Out-Null
+    $themeChanged = Install-AtomicDownload `
+        -Uri $script:Config.ThemeUrl `
+        -Destination $script:Config.ThemeFile
 
-    if (Test-Path -LiteralPath $BatThemeFile -PathType Leaf) {
-        Write-Status 'Catppuccin Mocha theme already exists.' -Type Info
+    if ($themeChanged) {
+        Write-Status 'Catppuccin Mocha theme updated.' -Type Success
+
+        Write-Status 'Building bat theme cache...' -Type Info
+
+        & $BatCommand cache --build
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "bat theme cache generation failed with exit code $LASTEXITCODE."
+        }
+
+        Write-Status 'bat theme cache built successfully.' -Type Success
     }
     else {
-        try {
-            Invoke-WebRequest `
-                -Uri $CatppuccinThemeUrl `
-                -OutFile $BatThemeFile `
-                -ErrorAction Stop
-
-            if (
-                -not (Test-Path -LiteralPath $BatThemeFile -PathType Leaf) -or
-                (Get-Item -LiteralPath $BatThemeFile).Length -eq 0
-            ) {
-                throw 'The theme download did not produce a valid file.'
-            }
-
-            Write-Status 'Catppuccin Mocha theme installed.' -Type Success
-        }
-        catch {
-            throw (
-                'Failed to download Catppuccin Mocha theme: {0}' `
-                    -f $_.Exception.Message
-            )
-        }
+        Write-Status 'Catppuccin Mocha theme is already current.' -Type Info
     }
 
-    # Build the bat theme cache.
-    & $BatCmd cache --build
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Bat theme cache generation failed with exit code $LASTEXITCODE."
-    }
-
-    Write-Status 'Bat theme cache built successfully.' -Type Success
+    return $themeChanged
 }
 
+# ============================================================
+# 7. BAT CONFIGURATION
+# ============================================================
 
-# ------------------------------------------------------------
-# 6. BAT CONFIGURATION FILE
-# ------------------------------------------------------------
-
-function Configure-Bat {
+function Get-BatConfiguration {
     [CmdletBinding()]
     param()
 
-    $ConfigDirectory = Get-BatConfigDir
+    $pager = $null
 
-    # Select Delta when installed; otherwise use less.
-    $DeltaCommand = Get-Command `
-        delta `
-        -CommandType Application `
-        -ErrorAction SilentlyContinue
-
-    if ($DeltaCommand) {
-        $BatPager = 'delta'
-
+    if (Test-Application -Name @('delta', 'delta.exe')) {
+        $pager = 'delta'
         Write-Status 'Delta detected. Using Delta as the bat pager.' -Type Success
     }
-    else {
-        $BatPager = 'less'
-
+    elseif (Test-Application -Name @('less', 'less.exe')) {
+        $pager = 'less'
         Write-Status 'Delta not found. Using less as the bat pager.' -Type Warning
     }
+    else {
+        Write-Status (
+            'Neither Delta nor less was found. Using bat default pager behavior.'
+        ) -Type Warning
+    }
 
-    $Configuration = @"
+    $configuration = @'
 # ============================================================
-# bat configuration file
-# Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-# Repository: $BatRepositoryUrl
-# Documentation: $BatRepositoryUrl#configuration-file
-# Theme: $BatThemeName
+# bat configuration
+# https://github.com/sharkdp/bat
+# Theme: Catppuccin Mocha
 # ============================================================
 
-
-# ------------------------------------------------------------
-# Core Behavior
-# ------------------------------------------------------------
-
---paging=always
---pager="$BatPager"
---color=always
+# Core behavior
+--paging=auto
+--color=auto
 --strip-ansi=auto
+--show-all
 
-
-# ------------------------------------------------------------
-# Git Integration
-# ------------------------------------------------------------
-
+# Git integration
 --diff-context=3
 
-
-# ------------------------------------------------------------
-# Display Style
-# ------------------------------------------------------------
-
+# Display style
 --style=numbers,changes,header,grid
 --wrap=auto
 
-
-# ------------------------------------------------------------
-# Theme
-# ------------------------------------------------------------
-
-# Controlled through the BAT_THEME environment variable.
-# Set in the PowerShell profile:
-`$env:BAT_THEME = "$BatThemeName"
-
-
-# ------------------------------------------------------------
-# Syntax Mapping
-# ------------------------------------------------------------
-
+# Syntax mapping
 --map-syntax ".ignore:Git Ignore"
 --map-syntax "*.conf:INI"
 --map-syntax "*.env:INI"
@@ -315,147 +572,419 @@ function Configure-Bat {
 --map-syntax "Jenkinsfile*:Groovy"
 --map-syntax "Makefile:Makefile"
 --map-syntax "*.mk:Makefile"
-"@
+'@
 
-    Set-Content `
-        -LiteralPath $BatConfigFile `
-        -Value $Configuration `
-        -Encoding utf8
+    if ($pager) {
+        $configuration += "`n--pager=$pager"
+    }
 
-    Write-Status "Bat configuration written to $BatConfigFile." -Type Success
+    return $configuration.TrimEnd() + [Environment]::NewLine
 }
 
-
-# ------------------------------------------------------------
-# 7. POWERSHELL PROFILE CONFIGURATION
-# ------------------------------------------------------------
-
-function Configure-PowerShellProfile {
+function Configure-Bat {
     [CmdletBinding()]
     param()
 
-    Write-Status 'Configuring PowerShell profile...' -Type Info
+    Write-Section 'bat configuration'
 
-    $ProfileDirectory = Split-Path $PROFILE -Parent
+    $configuration = Get-BatConfiguration
 
-    if (-not (Test-Path -LiteralPath $ProfileDirectory -PathType Container)) {
-        New-Item `
-            -ItemType Directory `
-            -Path $ProfileDirectory `
-            -Force |
-            Out-Null
-    }
+    $changed = Write-AtomicTextFile `
+        -Path $script:Config.ConfigFile `
+        -Content $configuration
 
-    if (-not (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
-        New-Item `
-            -ItemType File `
-            -Path $PROFILE `
-            -Force |
-            Out-Null
-    }
-
-    [string]$ProfileContent = Get-Content `
-        -LiteralPath $PROFILE `
-        -Raw
-
-    $HasStartMarker = $ProfileContent.Contains($ProfileStartMarker)
-    $HasEndMarker = $ProfileContent.Contains($ProfileEndMarker)
-
-    # Detect incomplete or corrupted managed blocks.
-    if ($HasStartMarker -xor $HasEndMarker) {
-        throw @"
-The bat configuration in the PowerShell profile has incomplete markers.
-
-Review the profile manually:
-$PROFILE
-"@
-    }
-
-    # Remove the previous managed block before updating it.
-    if ($HasStartMarker -and $HasEndMarker) {
-        $StartIndex = $ProfileContent.IndexOf($ProfileStartMarker)
-        $EndIndex = $ProfileContent.IndexOf($ProfileEndMarker)
-
-        if ($EndIndex -lt $StartIndex) {
-            throw 'The bat profile configuration markers are incorrectly ordered.'
-        }
-
-        $EndIndex += $ProfileEndMarker.Length
-
-        $BeforeBlock = $ProfileContent.Substring(0, $StartIndex)
-        $AfterBlock = $ProfileContent.Substring($EndIndex)
-
-        $ProfileContent = $BeforeBlock + $AfterBlock
-    }
-
-    $ProfileConfiguration = @"
-
-$ProfileStartMarker
-# Bat theme environment.
-`$env:BAT_THEME = '$BatThemeName'
-
-# Use bat as the cat replacement.
-Set-Alias cat bat
-$ProfileEndMarker
-"@
-
-    $UpdatedProfileContent = $ProfileContent.TrimEnd() + $ProfileConfiguration
-
-    Set-Content `
-        -LiteralPath $PROFILE `
-        -Value $UpdatedProfileContent `
-        -Encoding utf8
-
-    Write-Status 'Bat configuration added to PowerShell profile.' -Type Success
-}
-
-
-# ------------------------------------------------------------
-# 8. EXECUTION
-# ------------------------------------------------------------
-
-Write-Host ''
-Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host ' Bat + Catppuccin Setup' -ForegroundColor Cyan
-Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host ''
-
-try {
-    # Install bat if its executable is unavailable.
-    $ExistingBat = Get-Command `
-        'bat.exe' `
-        -CommandType Application `
-        -ErrorAction SilentlyContinue
-
-    if (-not $ExistingBat) {
-        Install-Bat
+    if ($changed) {
+        Write-Status 'Installer-owned bat configuration updated.' -Type Success
     }
     else {
-        Write-Status 'Bat is already available.' -Type Info
+        Write-Status 'bat configuration is already current.' -Type Info
+    }
+}
+
+# ============================================================
+# 8. POWERSHELL PROFILE INTEGRATION
+# ============================================================
+
+function Get-BatProfileBlock {
+    [CmdletBinding()]
+    param()
+
+    return @'
+# ===== BEGIN BAT_THEME CONFIGURATION =====
+
+# Configure the Catppuccin Mocha theme for bat.
+# Preserve existing PowerShell commands and aliases.
+
+$env:BAT_THEME = 'Catppuccin Mocha'
+
+# ===== END BAT_THEME CONFIGURATION =====
+'@
+}
+
+function Get-ProfileNewLine {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Content
+    )
+
+    if ($Content.Contains("`r`n")) {
+        return "`r`n"
     }
 
-    # Locate the executable.
-    $BatCmd = Find-BatExecutable
+    return "`n"
+}
 
-    Write-Status "Using bat executable: $BatCmd" -Type Info
+function Update-BatProfile {
+    [CmdletBinding()]
+    param()
 
-    # Install theme and configure bat.
-    Install-CatppuccinTheme -BatCmd $BatCmd
+    Write-Section 'PowerShell profile integration'
 
-    Configure-Bat
+    $profilePath = $script:Config.Profile
 
-    Configure-PowerShellProfile
+    if ([string]::IsNullOrWhiteSpace($profilePath)) {
+        throw 'The current-user all-hosts profile path is unavailable.'
+    }
+
+    if (
+        (Test-Path -LiteralPath $profilePath) -and
+        -not (Test-Path -LiteralPath $profilePath -PathType Leaf)
+    ) {
+        throw "The profile path exists but is not a file: $profilePath"
+    }
+
+    $content = ''
+
+    if (Test-Path -LiteralPath $profilePath -PathType Leaf) {
+        $content = [IO.File]::ReadAllText($profilePath)
+    }
+
+    $beginMarker = $script:Config.BeginMarker
+    $endMarker = $script:Config.EndMarker
+
+    $beginCount = [regex]::Matches(
+        $content,
+        [regex]::Escape($beginMarker)
+    ).Count
+
+    $endCount = [regex]::Matches(
+        $content,
+        [regex]::Escape($endMarker)
+    ).Count
+
+    # Reject missing, duplicated, or asymmetric markers.
+    if (
+        $beginCount -gt 1 -or
+        $endCount -gt 1 -or
+        $beginCount -ne $endCount
+    ) {
+        throw (
+            'Invalid or duplicated bat profile markers. ' +
+            'The profile was not modified. Repair the markers before continuing.'
+        )
+    }
+
+    $pattern = '(?ms)^' +
+        [regex]::Escape($beginMarker) +
+        '\r?\n.*?^' +
+        [regex]::Escape($endMarker) +
+        '(?:\r?\n|$)'
+
+    # Empty profile content is valid when the profile does not exist.
+    $newline = Get-ProfileNewLine -Content $content
+
+    $profileBlock = (Get-BatProfileBlock).Replace("`n", $newline)
+
+    if ($beginCount -eq 1) {
+        $matches = [regex]::Matches($content, $pattern)
+
+        if ($matches.Count -ne 1) {
+            throw (
+                'The existing bat profile block is malformed. ' +
+                'The profile was not modified.'
+            )
+        }
+
+        $match = $matches[0]
+
+        $updated = $content.Substring(0, $match.Index) +
+            $profileBlock + $newline +
+            $content.Substring($match.Index + $match.Length)
+    }
+    else {
+        # Append the managed block without normalizing existing content.
+        if ($content.Length -eq 0) {
+            $updated = $profileBlock + $newline
+        }
+        elseif ($content.EndsWith("`n", [StringComparison]::Ordinal)) {
+            if (
+                $content.EndsWith(
+                    $newline + $newline,
+                    [StringComparison]::Ordinal
+                )
+            ) {
+                $separator = ''
+            }
+            else {
+                $separator = $newline
+            }
+
+            $updated = $content + $separator + $profileBlock + $newline
+        }
+        else {
+            $updated = $content + $newline + $newline +
+                $profileBlock + $newline
+        }
+    }
+
+    if ([string]::IsNullOrEmpty($updated)) {
+        throw 'Generated PowerShell profile content is unexpectedly empty.'
+    }
+
+    $changed = Write-AtomicTextFile `
+        -Path $profilePath `
+        -Content $updated
+
+    if ($changed) {
+        Write-Status 'Managed bat profile section updated.' -Type Success
+    }
+    else {
+        Write-Status 'PowerShell profile integration is already current.' -Type Info
+    }
+}
+
+# ============================================================
+# 9. INSTALLATION VERIFICATION
+# ============================================================
+
+function Test-BatInstallation {
+    [CmdletBinding()]
+    param()
+
+    Write-Section 'Installation verification'
+
+    $bat = Find-BatExecutable
+
+    if (-not $bat) {
+        Write-Status 'bat executable was not found.' -Type Error
+        return $false
+    }
+
+    Write-Status "bat executable: $($bat.Source)" -Type Success
+
+    $versionOutput = & $bat.Source --version 2>&1
+    $versionExitCode = $LASTEXITCODE
+
+    if ($versionExitCode -eq 0) {
+        Write-Status "bat version: $versionOutput" -Type Success
+    }
+    else {
+        Write-Status 'Unable to determine bat version.' -Type Warning
+    }
+
+    $configExists = Test-Path `
+        -LiteralPath $script:Config.ConfigFile `
+        -PathType Leaf
+
+    $themeExists = Test-Path `
+        -LiteralPath $script:Config.ThemeFile `
+        -PathType Leaf
+
+    $profileExists = Test-Path `
+        -LiteralPath $script:Config.Profile `
+        -PathType Leaf
+
+    $profileValid = $false
+
+    if ($profileExists) {
+        $profileContent = [IO.File]::ReadAllText(
+            $script:Config.Profile
+        )
+
+        $beginCount = [regex]::Matches(
+            $profileContent,
+            [regex]::Escape($script:Config.BeginMarker)
+        ).Count
+
+        $endCount = [regex]::Matches(
+            $profileContent,
+            [regex]::Escape($script:Config.EndMarker)
+        ).Count
+
+        $pattern = '(?ms)^' +
+            [regex]::Escape($script:Config.BeginMarker) +
+            '\r?\n.*?^' +
+            [regex]::Escape($script:Config.EndMarker) +
+            '(?:\r?\n|$)'
+
+        $profileValid = (
+            $beginCount -eq 1 -and
+            $endCount -eq 1 -and
+            [regex]::Matches($profileContent, $pattern).Count -eq 1
+        )
+    }
+
+    if ($configExists) {
+        Write-Status 'bat configuration file exists.' -Type Success
+    }
+    else {
+        Write-Status 'bat configuration file is missing.' -Type Error
+    }
+
+    if ($themeExists) {
+        Write-Status 'Catppuccin Mocha theme exists.' -Type Success
+    }
+    else {
+        Write-Status 'Catppuccin Mocha theme is missing.' -Type Error
+    }
+
+    if ($profileValid) {
+        Write-Status 'PowerShell profile integration is valid.' -Type Success
+    }
+    elseif ($profileExists) {
+        Write-Status 'PowerShell profile integration is invalid.' -Type Error
+    }
+    else {
+        Write-Status 'PowerShell profile is missing.' -Type Error
+    }
+
+    return (
+        $null -ne $bat -and
+        $configExists -and
+        $themeExists -and
+        $profileValid
+    )
+}
+
+# ============================================================
+# 10. MAIN
+# ============================================================
+
+try {
+    Write-Host ''
+    Write-Status 'Bat + Catppuccin Setup' -Type Info
+    Write-Status 'PowerShell 7+ | Cross-platform | Idempotent' -Type Info
+
+    Update-ProcessPath
+
+    Write-Section 'Discovering existing tools'
+
+    $bat = Find-BatExecutable
+
+    if ($bat) {
+        Write-Status "bat detected: $($bat.Source)" -Type Success
+    }
+    else {
+        Write-Status 'bat was not found.' -Type Warning
+
+        if ($SkipToolInstallation) {
+            throw (
+                'bat is unavailable and tool installation was skipped. ' +
+                "Install it manually: $($script:Config.ReleaseUrl)"
+            )
+        }
+
+        if ($PSCmdlet.ShouldProcess(
+            $script:Config.PackageId,
+            'Install bat'
+        )) {
+            Install-Bat
+        }
+        else {
+            Write-Status 'bat installation was skipped.' -Type Warning
+        }
+    }
+
+    Update-ProcessPath
+
+    $bat = Find-BatExecutable
+
+    if (-not $bat) {
+        throw 'Unable to locate the bat executable.'
+    }
+
+    Write-Status "Using bat executable: $($bat.Source)" -Type Info
+
+    # --------------------------------------------------------
+    # Theme
+    # --------------------------------------------------------
+
+    if ($PSCmdlet.ShouldProcess(
+        $script:Config.ThemeFile,
+        'Download and update Catppuccin Mocha theme'
+    )) {
+        $themeChanged = Install-CatppuccinTheme `
+            -BatCommand $bat.Source
+    }
+    else {
+        $themeChanged = $false
+    }
+
+    # --------------------------------------------------------
+    # Configuration
+    # --------------------------------------------------------
+
+    if ($PSCmdlet.ShouldProcess(
+        $script:Config.ConfigFile,
+        'Update installer-owned bat configuration'
+    )) {
+        Configure-Bat
+    }
+
+    # --------------------------------------------------------
+    # Profile
+    # --------------------------------------------------------
+
+    if ($PSCmdlet.ShouldProcess(
+        $script:Config.Profile,
+        'Update installer-managed bat profile section'
+    )) {
+        Update-BatProfile
+    }
+
+    # --------------------------------------------------------
+    # Verification
+    # --------------------------------------------------------
+
+    if ($WhatIfPreference) {
+        Write-Status (
+            'Preview completed. No configuration changes were requested.'
+        ) -Type Warning
+    }
+    else {
+        $verified = Test-BatInstallation
+
+        Write-Host ''
+
+        if ($verified) {
+            Write-Status 'BAT SETUP COMPLETED.' -Type Success
+        }
+        else {
+            Write-Status (
+                'Setup completed with outstanding verification issues.'
+            ) -Type Warning
+        }
+    }
 
     Write-Host ''
-    Write-Status 'Bat + Catppuccin setup completed successfully.' -Type Success
+    Write-Status 'NEXT STEPS' -Type Info
+
+    Write-Host '1. Reload the current-user all-hosts profile:'
+    Write-Host '   . $PROFILE.CurrentUserAllHosts'
 
     Write-Host ''
-    Write-Host 'Restart PowerShell or run:' -ForegroundColor Yellow
-    Write-Host '. $PROFILE' -ForegroundColor Yellow
+    Write-Host '2. Test bat:'
+    Write-Host '   bat --version'
+
+    Write-Host ''
+    Write-Host '3. Test the theme:'
+    Write-Host '   bat --list-themes | Select-String "Catppuccin"'
+
+    Write-Host ''
 }
 catch {
-    Write-Host ''
-    Write-Status $_.Exception.Message -Type Error
-
-    exit 1
+    Write-Status "SETUP FAILED: $($_.Exception.Message)" -Type Error
+    throw
 }
