@@ -188,16 +188,6 @@ For additional customization, see [HETFSCustom.ps1 Complete Customization Guide]
 
 ---
 
-## DevTools
-
-**DevTools** is a modular, **data-driven PowerShell toolkit** for bootstrapping, installing, validating, and managing developer tools in a reproducible way.
-
-- **Bootstrap-first workflow:** Execute locally or directly from GitHub with zero setup.
-- **Declarative tool definitions:** Tools describe themselves as data, separating logic from configuration.
-- **Extendable and testable:** Easy to maintain as your toolchain evolves.
-
----
-
 ## Design Goals
 
 - **Bootstrap-driven:** Minimal loader detects local versus online execution.
@@ -205,57 +195,6 @@ For additional customization, see [HETFSCustom.ps1 Complete Customization Guide]
 - **Scalable:** Add tools without modifying core logic.
 - **CI-safe:** Runs consistently in local shells, CI pipelines, and automation.
 - **Backend-agnostic:** Supports WinGet, Chocolatey, and GitHub Releases.
-
----
-
-## DevTools Quick Start (Recommended)
-
-Run DevTools directly from GitHub:
-
-```powershell
-iex (irm https://raw.githubusercontent.com/hetfs/powershell-profile/main/DevToolsBootstrap.ps1)
-```
-
-This process:
-
-- Detects a local DevTools checkout if available.
-- Otherwise executes DevTools directly from GitHub.
-- Initializes the environment and loads tool registries.
-- Runs with safe defaults, with no cloning required.
-
----
-
-## Local Usage (Optional)
-
-For customization or offline workflows:
-
-```bash
-git clone https://github.com/hetfs/powershell-profile.git
-cd powershell-profile
-```
-
-Run the bootstrap locally:
-
-```powershell
-.\DevToolsBootstrap.ps1
-```
-
-Or invoke DevTools directly:
-
-```powershell
-.\DevTools\DevTools.ps1
-```
-
----
-
-## Supported Tooling
-
-Optional but supported backends:
-
-- [Git](https://git-scm.com/)
-- [Winget](https://learn.microsoft.com/windows/package-manager/winget/)
-- [Chocolatey](https://chocolatey.org/)
-- [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
 
 ---
 
