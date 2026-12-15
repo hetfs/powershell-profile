@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jesseduffield/lazygit/master/schema/config.json
+
+# ============================================================================
+# HETFS LazyGit Configuration
+# Repository: https://github.com/hetfs/powershell-profile
+# Theme: Catppuccin Mocha
+# Editor: Neovim
+# Diff renderer: Delta
+# ============================================================================
+
+gui:
+  colorScheme: dark
+
+  theme:
+    activeBorderColor:
+      - "#89b4fa"
+      - bold
+
+    inactiveBorderColor:
+      - "#a6adc8"
+
+    searchingActiveBorderColor:
+      - "#f9e2af"
+      - bold
+
+    optionsTextColor:
+      - "#89b4fa"
+
+    selectedLineBgColor:
+      - "#313244"
+
+    cherryPickedCommitFgColor:
+      - "#89b4fa"
+
+    cherryPickedCommitBgColor:
+      - "#45475a"
+
+    unstagedChangesColor:
+      - "#f38ba8"
+
+    defaultFgColor:
+      - "#cdd6f4"
+
+  nerdFontsVersion: "3"
+
+os:
+  editPreset: nvim
+
+git:
+  diffRenderers:
+    - name: delta
+      type: stdinFilter
+      colorArg: always
+      command: delta --paging=never
+
+  autoFetch: false
+  autoForwardBranches: none
+  autoStageResolvedConflicts: false

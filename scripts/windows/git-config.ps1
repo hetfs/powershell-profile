@@ -12,8 +12,10 @@
 #
 # Description:
 #   Windows Git configuration for PowerShell 7+.
-#   Configures Git identity, core defaults, optional Delta
-#   integration, and productivity aliases.
+#   Configures Git identity, core defaults, and productivity aliases.
+#
+#   External tool integrations are maintained by their dedicated
+#   configuration scripts.
 #
 # Usage:
 #   .\git-config.ps1
@@ -232,44 +234,6 @@ function Install-GitIfMissing {
 }
 
 # ============================================================
-# Delta Installation
-# ============================================================
-
-function Install-DeltaIfMissing {
-    $deltaCommand = Get-GitApplication -Name 'delta'
-
-    if ($null -ne $deltaCommand) {
-        Write-GitSuccess 'Delta is available.'
-        return $true
-    }
-
-    Write-GitInfo 'Delta is not installed.'
-
-    $installed = Install-WinGetPackage `
-        -PackageId 'dandavison.delta' `
-        -DisplayName 'Delta'
-
-    if (-not $installed) {
-        Write-GitWarning 'Continuing without Delta.'
-        return $false
-    }
-
-    Update-SessionPath
-
-    $deltaCommand = Get-GitApplication -Name 'delta'
-
-    if ($null -ne $deltaCommand) {
-        Write-GitSuccess 'Delta is available.'
-        return $true
-    }
-
-    Write-GitWarning 'Delta was installed but is not available in this session.'
-    Write-GitWarning 'Restart PowerShell and run this script again.'
-
-    return $false
-}
-
-# ============================================================
 # Git Configuration Helpers
 # ============================================================
 
@@ -409,41 +373,6 @@ function Set-GitCoreConfiguration {
     }
 
     Write-GitSuccess 'Core Git settings configured.'
-}
-
-# ============================================================
-# Delta Configuration
-# ============================================================
-
-function Set-DeltaConfiguration {
-    if (-not (Test-GitCommand -Name 'delta')) {
-        Write-GitWarning 'Delta is unavailable. Skipping Delta configuration.'
-        return
-    }
-
-    Write-GitInfo 'Configuring Delta...'
-
-    $settings = [ordered]@{
-        'core.pager'                                = 'delta'
-        'delta.navigate'                            = 'true'
-        'delta.line-numbers'                        = 'true'
-        'delta.side-by-side'                        = 'true'
-        'delta.syntax-theme'                        = 'Monokai Extended'
-        'delta.features'                            = 'decorations'
-        'pager.log'                                 = 'delta'
-        'pager.diff'                                = 'delta'
-        'pager.show'                                = 'delta'
-        'interactive.diffFilter'                    = 'delta --color-only'
-        'delta.decorations.commit-decoration-style' = 'bold yellow box ul'
-        'delta.decorations.file-style'              = 'bold yellow'
-        'delta.decorations.file-decoration-style'   = 'none'
-    }
-
-    foreach ($setting in $settings.GetEnumerator()) {
-        Set-GitConfig -Key $setting.Key -Value $setting.Value
-    }
-
-    Write-GitSuccess 'Delta configuration applied.'
 }
 
 # ============================================================
@@ -826,51 +755,6 @@ function Test-GitConfiguration {
     }
 
     # --------------------------------------------------------
-    # Delta
-    # --------------------------------------------------------
-
-    if (Test-GitCommand -Name 'delta') {
-        Write-Host "`nDelta:" -ForegroundColor Cyan
-
-        try {
-            $deltaVersionOutput = @(& delta --version 2>&1)
-            $deltaExitCode = $LASTEXITCODE
-
-            if ($deltaExitCode -ne 0) {
-                Write-GitWarning "Delta was detected but its version command failed. Exit code: $deltaExitCode"
-            }
-            elseif ($deltaVersionOutput.Count -eq 0) {
-                Write-GitWarning 'Delta returned no version information.'
-            }
-            else {
-                foreach ($line in $deltaVersionOutput) {
-                    Write-Host "  $line"
-                }
-            }
-        }
-        catch {
-            Write-GitWarning "Delta version check failed: $($_.Exception.Message)"
-        }
-
-        $deltaSettings = @(
-            'core.pager',
-            'delta.navigate',
-            'delta.line-numbers',
-            'delta.side-by-side',
-            'delta.syntax-theme'
-        )
-
-        foreach ($key in $deltaSettings) {
-            if ($null -eq (Get-GitConfig -Key $key)) {
-                Write-GitWarning "Delta setting is missing: $key"
-            }
-        }
-    }
-    else {
-        Write-Host "`nDelta: Not installed" -ForegroundColor Yellow
-    }
-
-    # --------------------------------------------------------
     # Result
     # --------------------------------------------------------
 
@@ -950,10 +834,6 @@ function Start-GitConfiguration {
     Set-GitIdentity
     Set-GitCoreConfiguration
 
-    # Delta is optional. Git configuration continues if installation
-    # is unavailable or Delta cannot be found.
-    $null = Install-DeltaIfMissing
-    Set-DeltaConfiguration
 
     Set-GitAliases
 
