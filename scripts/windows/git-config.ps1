@@ -1,36 +1,53 @@
 #!/usr/bin/env pwsh
 #Requires -Version 7.0
 
-# ============================================================
-# HETFS Git Configuration Bootstrap
-# ============================================================
-#
-# Author: Fredaw Lomdo
-# Shared by:
-#   https://github.com/hetfs/pwsh-config
-#   https://github.com/hetfs/powershell-profile
-#
-# Description:
-#   Windows Git configuration for PowerShell 7+.
-#   Configures Git identity, core defaults, and productivity aliases.
-#
-#   External tool integrations are maintained by their dedicated
-#   configuration scripts.
-#
-# Usage:
-#   .\git-config.ps1
-#   .\git-config.ps1 -CheckOnly
-#   .\git-config.ps1 -Reset
-#   .\git-config.ps1 -Quiet
-#   .\git-config.ps1 -Help
-#
-# Ownership:
-#   - Updates only the Git settings and aliases declared here.
-#   - Preserves unrelated global Git configuration.
-#   - Does not directly overwrite or replace .gitconfig.
-#   - Does not create or modify PowerShell profile files.
-#
-# ============================================================
+<#
+.SYNOPSIS
+    Bootstraps and configures Git for PowerShell 7+ on Windows.
+
+.DESCRIPTION
+    Installs Git through WinGet when Git is unavailable, configures Git
+    identity, applies general global Git settings, manages productivity
+    aliases, and verifies the resulting configuration.
+
+    Delta integration is managed separately by delta-config.ps1.
+
+    This script does not configure Git pagers, Delta settings, or
+    repository-local Git configuration.
+
+.PARAMETER Reset
+    Prompts for Git identity again instead of retaining the existing identity.
+
+.PARAMETER CheckOnly
+    Performs read-only checks without installing or modifying Git settings.
+
+.PARAMETER Quiet
+    Suppresses informational and success messages.
+
+.PARAMETER Help
+    Displays usage information.
+
+.EXAMPLE
+    .\git-config.ps1
+
+.EXAMPLE
+    .\git-config.ps1 -CheckOnly
+
+.EXAMPLE
+    .\git-config.ps1 -Reset
+
+.EXAMPLE
+    .\git-config.ps1 -Help
+
+.NOTES
+    Author: Fredaw Lomdo
+    Repository: https://github.com/hetfs/powershell-profile
+    Platform: Windows
+    PowerShell: 7.0+
+
+    Git: https://git-scm.com/
+    WinGet: https://learn.microsoft.com/windows/package-manager/winget/
+#>
 
 [CmdletBinding()]
 param(
@@ -43,9 +60,18 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:QuietMode = $Quiet
-$script:ResetIdentity = $Reset
-$script:CheckOnlyMode = $CheckOnly
+$script:QuietMode = $Quiet.IsPresent
+$script:ResetIdentity = $Reset.IsPresent
+$script:CheckOnlyMode = $CheckOnly.IsPresent
+$script:GitCommand = $null
+
+# ============================================================
+# Parameter Validation
+# ============================================================
+
+if ($Reset -and $CheckOnly) {
+    throw 'The -Reset and -CheckOnly parameters cannot be used together.'
+}
 
 # ============================================================
 # Platform Validation
@@ -60,6 +86,7 @@ if (-not $IsWindows) {
 # ============================================================
 
 function Write-GitInfo {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$Message
@@ -71,6 +98,7 @@ function Write-GitInfo {
 }
 
 function Write-GitSuccess {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$Message
@@ -82,6 +110,7 @@ function Write-GitSuccess {
 }
 
 function Write-GitWarning {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$Message
@@ -91,6 +120,7 @@ function Write-GitWarning {
 }
 
 function Write-GitFailure {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$Message
@@ -104,6 +134,7 @@ function Write-GitFailure {
 # ============================================================
 
 function Get-GitApplication {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
@@ -117,6 +148,7 @@ function Get-GitApplication {
 }
 
 function Test-GitCommand {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
@@ -127,6 +159,9 @@ function Test-GitCommand {
 }
 
 function Update-SessionPath {
+    [CmdletBinding()]
+    param()
+
     $machinePath = [Environment]::GetEnvironmentVariable(
         'Path',
         [EnvironmentVariableTarget]::Machine
@@ -161,6 +196,7 @@ function Update-SessionPath {
 # ============================================================
 
 function Install-WinGetPackage {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
@@ -190,13 +226,14 @@ function Install-WinGetPackage {
     $exitCode = $LASTEXITCODE
 
     if ($exitCode -ne 0) {
-        Write-GitWarning "WinGet could not install $DisplayName. Exit code: $exitCode"
+        Write-GitWarning "$DisplayName installation failed. WinGet exit code: $exitCode"
         return $false
     }
 
     Update-SessionPath
 
     Write-GitSuccess "$DisplayName installation completed."
+
     return $true
 }
 
@@ -205,7 +242,12 @@ function Install-WinGetPackage {
 # ============================================================
 
 function Install-GitIfMissing {
-    if (Test-GitCommand -Name 'git') {
+    [CmdletBinding()]
+    param()
+
+    $script:GitCommand = Get-GitApplication -Name 'git'
+
+    if ($null -ne $script:GitCommand) {
         Write-GitSuccess 'Git is available.'
         return $true
     }
@@ -222,7 +264,9 @@ function Install-GitIfMissing {
 
     Update-SessionPath
 
-    if (Test-GitCommand -Name 'git') {
+    $script:GitCommand = Get-GitApplication -Name 'git'
+
+    if ($null -ne $script:GitCommand) {
         Write-GitSuccess 'Git is available.'
         return $true
     }
@@ -238,6 +282,7 @@ function Install-GitIfMissing {
 # ============================================================
 
 function Set-GitConfig {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
@@ -248,42 +293,74 @@ function Set-GitConfig {
         [string]$Value
     )
 
-    & git config --global --replace-all $Key $Value
+    & $script:GitCommand.Source config `
+        --global `
+        --replace-all `
+        $Key `
+        $Value
 
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to configure Git setting: $Key"
+    $exitCode = $LASTEXITCODE
+
+    if ($exitCode -ne 0) {
+        throw "Failed to configure Git setting '$Key'. Exit code: $exitCode"
     }
 }
 
 function Get-GitConfig {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]$Key
     )
 
-    $value = & git config --global --get $Key 2>$null
+    $value = @(
+        & $script:GitCommand.Source config `
+            --global `
+            --get $Key 2>$null
+    )
+
     $exitCode = $LASTEXITCODE
 
-    if ($exitCode -ne 0) {
+    if ($exitCode -eq 1) {
         return $null
     }
 
-    return ($value | Select-Object -First 1)
+    if ($exitCode -ne 0) {
+        throw "Unable to read Git setting '$Key'. Exit code: $exitCode"
+    }
+
+    if ($value.Count -eq 0) {
+        return $null
+    }
+
+    return [string]$value[0]
 }
 
 function Remove-GitConfig {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]$Key
     )
 
-    & git config --global --unset-all $Key 2>$null
+    & $script:GitCommand.Source config `
+        --global `
+        --unset-all $Key 2>$null
 
-    # Git returns a nonzero exit code when the key does not exist.
-    # This is acceptable when removing legacy aliases.
-    return ($LASTEXITCODE -eq 0)
+    $exitCode = $LASTEXITCODE
+
+    # Git returns exit code 5 when a key does not exist.
+    if ($exitCode -eq 5) {
+        return $false
+    }
+
+    if ($exitCode -ne 0) {
+        throw "Failed to remove Git setting '$Key'. Exit code: $exitCode"
+    }
+
+    return $true
 }
 
 # ============================================================
@@ -291,6 +368,9 @@ function Remove-GitConfig {
 # ============================================================
 
 function Set-GitIdentity {
+    [CmdletBinding()]
+    param()
+
     $currentName = Get-GitConfig -Key 'user.name'
     $currentEmail = Get-GitConfig -Key 'user.email'
 
@@ -352,6 +432,9 @@ function Set-GitIdentity {
 # ============================================================
 
 function Set-GitCoreConfiguration {
+    [CmdletBinding()]
+    param()
+
     Write-GitInfo 'Applying core Git settings...'
 
     $settings = [ordered]@{
@@ -380,6 +463,9 @@ function Set-GitCoreConfiguration {
 # ============================================================
 
 function Set-GitAliases {
+    [CmdletBinding()]
+    param()
+
     Write-GitInfo 'Configuring Git aliases...'
 
     $aliases = [ordered]@{
@@ -594,9 +680,12 @@ function Set-GitAliases {
 # ============================================================
 
 function Test-GitConfiguration {
+    [CmdletBinding()]
+    param()
+
     Write-GitInfo 'Verifying Git configuration...'
 
-    if (-not (Test-GitCommand -Name 'git')) {
+    if ($null -eq $script:GitCommand) {
         Write-GitFailure 'Git is unavailable.'
         return $false
     }
@@ -609,27 +698,20 @@ function Test-GitConfiguration {
 
     Write-Host "`nGit version:" -ForegroundColor Cyan
 
-    try {
-        $gitVersionOutput = @(& git --version 2>&1)
-        $gitVersionExitCode = $LASTEXITCODE
+    $gitVersionOutput = @(
+        & $script:GitCommand.Source --version 2>&1
+    )
 
-        if ($gitVersionExitCode -ne 0) {
-            Write-GitFailure 'Unable to retrieve the Git version.'
-            $failed = $true
-        }
-        elseif ($gitVersionOutput.Count -eq 0) {
-            Write-GitWarning 'Git returned no version information.'
-            $failed = $true
-        }
-        else {
-            foreach ($line in $gitVersionOutput) {
-                Write-Host "  $line"
-            }
-        }
-    }
-    catch {
-        Write-GitFailure "Git version check failed: $($_.Exception.Message)"
+    $gitVersionExitCode = $LASTEXITCODE
+
+    if ($gitVersionExitCode -ne 0 -or $gitVersionOutput.Count -eq 0) {
+        Write-GitFailure 'Unable to retrieve the Git version.'
         $failed = $true
+    }
+    else {
+        foreach ($line in $gitVersionOutput) {
+            Write-Host "  $line"
+        }
     }
 
     # --------------------------------------------------------
@@ -691,32 +773,20 @@ function Test-GitConfiguration {
 
     Write-Host "`nGit aliases:" -ForegroundColor Cyan
 
-    # Always initialize the variable before retrieval.
-    # Git exits with code 1 when no matching aliases exist.
-    $configuredAliases = @()
-    $aliasQuerySucceeded = $false
+    $configuredAliases = @(
+        & $script:GitCommand.Source config `
+            --global `
+            --name-only `
+            --get-regexp '^alias\.' 2>$null
+    )
 
-    try {
-        $configuredAliases = @(
-            & git config --global --name-only --get-regexp '^alias\.' 2>$null
-        )
+    $aliasExitCode = $LASTEXITCODE
 
-        $aliasExitCode = $LASTEXITCODE
-
-        if ($aliasExitCode -eq 0 -or $aliasExitCode -eq 1) {
-            $aliasQuerySucceeded = $true
-        }
-        else {
-            Write-GitFailure "Unable to retrieve Git aliases. Exit code: $aliasExitCode"
-            $failed = $true
-        }
-    }
-    catch {
-        Write-GitFailure "Git alias retrieval failed: $($_.Exception.Message)"
+    if ($aliasExitCode -notin @(0, 1)) {
+        Write-GitFailure "Unable to retrieve Git aliases. Exit code: $aliasExitCode"
         $failed = $true
     }
-
-    if ($aliasQuerySucceeded) {
+    else {
         $configuredAliases = @(
             $configuredAliases |
                 Where-Object {
@@ -726,9 +796,6 @@ function Test-GitConfiguration {
         )
 
         Write-Host "  Total aliases: $($configuredAliases.Count)"
-    }
-    else {
-        Write-Host '  Total aliases: <unable to verify>' -ForegroundColor Yellow
     }
 
     $requiredAliases = @(
@@ -764,6 +831,7 @@ function Test-GitConfiguration {
     }
 
     Write-GitSuccess 'Git configuration verification completed.'
+
     return $true
 }
 
@@ -772,6 +840,9 @@ function Test-GitConfiguration {
 # ============================================================
 
 function Show-GitUsage {
+    [CmdletBinding()]
+    param()
+
     Write-Host @'
 
 Git Configuration Bootstrap
@@ -814,10 +885,15 @@ Configuration:
 # ============================================================
 
 function Start-GitConfiguration {
+    [CmdletBinding()]
+    param()
+
     if ($script:CheckOnlyMode) {
         Write-GitInfo 'Running read-only Git configuration checks.'
 
-        if (-not (Test-GitCommand -Name 'git')) {
+        $script:GitCommand = Get-GitApplication -Name 'git'
+
+        if ($null -eq $script:GitCommand) {
             Write-GitFailure 'Git is not installed or unavailable.'
             return $false
         }
@@ -833,16 +909,12 @@ function Start-GitConfiguration {
 
     Set-GitIdentity
     Set-GitCoreConfiguration
-
-
     Set-GitAliases
 
     if (-not (Test-GitConfiguration)) {
         throw 'Git configuration completed with verification errors.'
     }
-
-    Write-Host ''
-    Write-GitSuccess 'Git configuration completed.'
+   Write-GitSuccess 'Git configuration completed.'
     Write-Host ''
 
     Write-GitInfo 'Useful commands:'

@@ -12,13 +12,21 @@
     This script does not install Git or Delta. Both must be installed
     separately.
 
-    Only the following global Git settings are managed:
+    The script exclusively manages these 13 global Git settings:
 
       - core.pager
       - interactive.diffFilter
       - delta.navigate
       - delta.line-numbers
       - delta.side-by-side
+      - delta.syntax-theme
+      - delta.features
+      - pager.log
+      - pager.diff
+      - pager.show
+      - delta.decorations.commit-decoration-style
+      - delta.decorations.file-style
+      - delta.decorations.file-decoration-style
 
     Existing conflicting values are preserved unless -Force is supplied.
 
@@ -106,13 +114,28 @@ $ErrorActionPreference = 'Stop'
 # ============================================================================
 
 $script:QuietMode = $Quiet.IsPresent
+$script:GitCommand = $null
+$script:DeltaCommand = $null
+$script:InitialSettings = @{}
 
+# All 13 Delta settings are exclusively owned by this script.
 $script:ManagedSettings = [ordered]@{
-    'core.pager'             = 'delta'
-    'interactive.diffFilter' = 'delta --color-only'
-    'delta.navigate'        = 'true'
-    'delta.line-numbers'     = 'true'
-    'delta.side-by-side'     = 'true'
+    'core.pager'                                  = 'delta'
+    'interactive.diffFilter'                      = 'delta --color-only'
+
+    'delta.navigate'                             = 'true'
+    'delta.line-numbers'                          = 'true'
+    'delta.side-by-side'                          = 'true'
+    'delta.syntax-theme'                          = 'Monokai Extended'
+    'delta.features'                             = 'decorations'
+
+    'pager.log'                                   = 'delta'
+    'pager.diff'                                  = 'delta'
+    'pager.show'                                  = 'delta'
+
+    'delta.decorations.commit-decoration-style'   = 'bold yellow box ul'
+    'delta.decorations.file-style'                = 'bold yellow'
+    'delta.decorations.file-decoration-style'     = 'none'
 }
 
 # ============================================================================
@@ -130,6 +153,10 @@ if ($Help) {
 
 if ($CheckOnly -and $Reset) {
     throw 'The -CheckOnly and -Reset parameters cannot be used together.'
+}
+
+if ($CheckOnly -and $Force) {
+    throw 'The -CheckOnly and -Force parameters cannot be used together.'
 }
 
 if ($Force -and $Reset) {
@@ -278,10 +305,21 @@ function Remove-DeltaGitConfig {
 
     $exitCode = $LASTEXITCODE
 
-    if ($exitCode -ne 0) {
-        throw "Failed to remove Git setting '$Key'. Git exit code: $exitCode"
+    if ($exitCode -eq 0) {
+        return
     }
+
+    # Git returns 5 when no matching key exists.
+    if ($exitCode -eq 5) {
+        return
+    }
+
+    throw "Failed to remove Git setting '$Key'. Git exit code: $exitCode"
 }
+
+# ============================================================================
+# 7. Configuration comparison helpers
+# ============================================================================
 
 function Test-DeltaValuesMatch {
     [CmdletBinding()]
@@ -322,8 +360,36 @@ function Test-DeltaSingleValue {
     )
 }
 
+function Test-DeltaValuesUnchanged {
+    [CmdletBinding()]
+    param(
+        [AllowEmptyCollection()]
+        [string[]]$OriginalValues = @(),
+
+        [AllowEmptyCollection()]
+        [string[]]$CurrentValues = @()
+    )
+
+    if ($OriginalValues.Count -ne $CurrentValues.Count) {
+        return $false
+    }
+
+    if ($OriginalValues.Count -eq 0) {
+        return $true
+    }
+
+    $differences = @(
+        Compare-Object `
+            -ReferenceObject $OriginalValues `
+            -DifferenceObject $CurrentValues `
+            -CaseSensitive
+    )
+
+    return ($differences.Count -eq 0)
+}
+
 # ============================================================================
-# 7. Validate Git and Delta availability
+# 8. Validate Git and Delta availability
 # ============================================================================
 
 Write-DeltaInfo 'Checking Git and Delta availability...'
@@ -344,9 +410,11 @@ if ($gitExitCode -ne 0) {
     throw "Git version verification failed. Exit code: $gitExitCode"
 }
 
-if (-not $CheckOnly -and -not $Reset) {
-    $script:DeltaCommand = Get-DeltaApplication -Name 'delta'
+$script:DeltaCommand = Get-DeltaApplication -Name 'delta'
+$deltaVersion = @()
 
+# Reset only removes Git settings. It does not require Delta to be installed.
+if (-not $Reset) {
     if ($null -eq $script:DeltaCommand) {
         throw @'
 Delta was not found.
@@ -368,44 +436,41 @@ No Git configuration changes were made.
         throw "Delta version verification failed. Exit code: $deltaExitCode"
     }
 }
-else {
-    $script:DeltaCommand = Get-DeltaApplication -Name 'delta'
-}
 
 Write-DeltaSuccess ($gitVersion -join ' ')
 
 if ($script:DeltaCommand) {
     Write-DeltaSuccess 'Delta is available.'
+
+    if ($deltaVersion.Count -gt 0) {
+        Write-DeltaInfo ($deltaVersion -join ' ')
+    }
 }
 else {
-    Write-DeltaWarning 'Delta is not available on PATH.'
-}
-
-if ($script:DeltaCommand -and $deltaVersion) {
-    Write-DeltaInfo ($deltaVersion -join ' ')
+    Write-DeltaWarning 'Delta is not available on PATH. This is acceptable for -Reset.'
 }
 
 # ============================================================================
-# 8. Inspect current configuration
+# 9. Inspect current configuration
 # ============================================================================
 
 Write-DeltaInfo 'Inspecting global Git configuration...'
 
-$script:InitialSettings = @{}
-
 foreach ($setting in $script:ManagedSettings.GetEnumerator()) {
+    $key = [string]$setting.Key
+
     $values = @(
-        Get-DeltaGitConfig -Key $setting.Key
+        Get-DeltaGitConfig -Key $key
     )
 
-    $script:InitialSettings[$setting.Key] = [pscustomobject]@{
+    $script:InitialSettings[$key] = [pscustomobject]@{
         Values   = [string[]]$values
         Expected = [string]$setting.Value
     }
 }
 
 # ============================================================================
-# 9. Display configuration status
+# 10. Display configuration status
 # ============================================================================
 
 function Show-DeltaConfiguration {
@@ -459,13 +524,13 @@ function Show-DeltaConfiguration {
 Show-DeltaConfiguration
 
 # ============================================================================
-# 10. Check-only mode
+# 11. Check-only mode
 # ============================================================================
 
 if ($CheckOnly) {
     $checkFailed = $false
 
-    if (-not $script:DeltaCommand) {
+    if ($null -eq $script:DeltaCommand) {
         Write-DeltaFailure 'Delta is not available.'
         $checkFailed = $true
     }
@@ -478,12 +543,13 @@ if ($CheckOnly) {
         if (-not (Test-DeltaSingleValue `
             -CurrentValues $current `
             -ExpectedValue $expected)) {
+            Write-DeltaWarning "$key does not match the expected value."
             $checkFailed = $true
         }
     }
 
     if ($checkFailed) {
-        Write-DeltaWarning 'Delta configuration requires attention.'
+        Write-DeltaFailure 'Delta configuration requires attention.'
         throw 'Delta configuration verification failed.'
     }
 
@@ -492,7 +558,7 @@ if ($CheckOnly) {
 }
 
 # ============================================================================
-# 11. Reset managed configuration
+# 12. Reset managed configuration
 # ============================================================================
 
 if ($Reset) {
@@ -500,6 +566,7 @@ if ($Reset) {
 
     $resetCount = 0
     $preservedCount = 0
+    $previewCount = 0
 
     foreach ($setting in $script:ManagedSettings.GetEnumerator()) {
         $key = [string]$setting.Key
@@ -511,8 +578,7 @@ if ($Reset) {
             continue
         }
 
-        # Remove only values that match the declared managed default.
-        # A differing value may belong to the user or another tool.
+        # Preserve values that do not match the managed default.
         if (-not (Test-DeltaValuesMatch `
             -CurrentValues $current `
             -ExpectedValue $expected)) {
@@ -521,21 +587,14 @@ if ($Reset) {
             continue
         }
 
-        # Re-read immediately before modification to detect changes
-        # made after the initial inspection.
+        # Re-read before modification to detect concurrent changes.
         $latestValues = @(
             Get-DeltaGitConfig -Key $key
         )
 
-        if (
-            $latestValues.Count -ne $current.Count -or
-            (@(
-                Compare-Object `
-                    -ReferenceObject $current `
-                    -DifferenceObject $latestValues `
-                    -CaseSensitive
-            ).Count -gt 0)
-        ) {
+        if (-not (Test-DeltaValuesUnchanged `
+            -OriginalValues $current `
+            -CurrentValues $latestValues)) {
             Write-DeltaWarning "Preserving '$key' because it changed during reset."
             $preservedCount++
             continue
@@ -546,22 +605,45 @@ if ($Reset) {
             'Remove managed Delta configuration'
         )) {
             Remove-DeltaGitConfig -Key $key
+
+            # Verify that the setting is absent.
+            $verifiedValues = @(
+                Get-DeltaGitConfig -Key $key
+            )
+
+            if ($verifiedValues.Count -ne 0) {
+                throw "Reset verification failed for Git setting '$key'."
+            }
+
             Write-DeltaSuccess "Removed $key."
             $resetCount++
+        }
+        elseif ($WhatIfPreference) {
+            Write-DeltaInfo "Would remove $key."
+            $previewCount++
+        }
+        else {
+            Write-DeltaInfo "Skipped $key."
         }
     }
 
     Write-Host ''
 
-    Write-DeltaInfo "Settings removed: $resetCount"
+    Write-DeltaInfo "Settings removed:   $resetCount"
     Write-DeltaInfo "Settings preserved: $preservedCount"
+
+    if ($WhatIfPreference) {
+        Write-DeltaInfo "Settings previewed:  $previewCount"
+        Write-DeltaSuccess 'Reset preview completed. No Git settings were changed.'
+        return
+    }
 
     Write-DeltaSuccess 'Delta configuration reset operation completed.'
     return
 }
 
 # ============================================================================
-# 12. Apply managed configuration
+# 13. Apply managed configuration
 # ============================================================================
 
 Write-DeltaInfo 'Applying Delta Git configuration...'
@@ -569,12 +651,15 @@ Write-DeltaInfo 'Applying Delta Git configuration...'
 $updatedCount = 0
 $unchangedCount = 0
 $conflictCount = 0
+$previewCount = 0
+$skippedCount = 0
 
 foreach ($setting in $script:ManagedSettings.GetEnumerator()) {
     $key = [string]$setting.Key
     $expected = [string]$setting.Value
     $current = [string[]]$script:InitialSettings[$key].Values
 
+    # Already correct: no write is necessary.
     if (Test-DeltaSingleValue `
         -CurrentValues $current `
         -ExpectedValue $expected) {
@@ -583,6 +668,8 @@ foreach ($setting in $script:ManagedSettings.GetEnumerator()) {
         continue
     }
 
+    # Duplicate values that all match the expected value can be normalized.
+    # Differing values are conflicts and require -Force.
     $hasConflict = (
         $current.Count -gt 0 -and
         -not (Test-DeltaValuesMatch `
@@ -607,15 +694,9 @@ foreach ($setting in $script:ManagedSettings.GetEnumerator()) {
             Get-DeltaGitConfig -Key $key
         )
 
-        if (
-            $latestValues.Count -ne $current.Count -or
-            (@(
-                Compare-Object `
-                    -ReferenceObject $current `
-                    -DifferenceObject $latestValues `
-                    -CaseSensitive
-            ).Count -gt 0)
-        ) {
+        if (-not (Test-DeltaValuesUnchanged `
+            -OriginalValues $current `
+            -CurrentValues $latestValues)) {
             Write-DeltaWarning "Skipping '$key' because it changed during configuration."
             $conflictCount++
             continue
@@ -637,10 +718,38 @@ foreach ($setting in $script:ManagedSettings.GetEnumerator()) {
         Write-DeltaSuccess "Configured $key."
         $updatedCount++
     }
+    elseif ($WhatIfPreference) {
+        Write-DeltaInfo "Would configure $key."
+        $previewCount++
+    }
+    else {
+        Write-DeltaInfo "Skipped $key."
+        $skippedCount++
+    }
 }
 
 # ============================================================================
-# 13. Final verification
+# 14. WhatIf completion
+# ============================================================================
+
+if ($WhatIfPreference) {
+    Write-Host ''
+
+    Write-Host '==================================================' -ForegroundColor DarkCyan
+    Write-Host ' DELTA CONFIGURATION PREVIEW' -ForegroundColor Cyan
+    Write-Host '==================================================' -ForegroundColor DarkCyan
+    Write-Host ''
+
+    Write-DeltaInfo "Settings already correct: $unchangedCount"
+    Write-DeltaInfo "Settings to configure:    $previewCount"
+    Write-DeltaInfo "Conflicts preserved:      $conflictCount"
+
+    Write-DeltaSuccess 'Preview completed. No Git settings were changed.'
+    return
+}
+
+# ============================================================================
+# 15. Final verification
 # ============================================================================
 
 Write-Host ''
@@ -668,10 +777,11 @@ foreach ($setting in $script:ManagedSettings.GetEnumerator()) {
 }
 
 # ============================================================================
-# 14. Completion
+# 16. Completion
 # ============================================================================
 
 Write-Host ''
+
 Write-Host '==================================================' -ForegroundColor DarkCyan
 Write-Host ' DELTA CONFIGURATION FINISHED' -ForegroundColor Green
 Write-Host '==================================================' -ForegroundColor DarkCyan
@@ -680,6 +790,7 @@ Write-Host ''
 Write-DeltaInfo "Settings updated:   $updatedCount"
 Write-DeltaInfo "Settings unchanged: $unchangedCount"
 Write-DeltaInfo "Conflicts preserved: $conflictCount"
+Write-DeltaInfo "Settings skipped:    $skippedCount"
 
 if ($verificationFailed) {
     Write-DeltaFailure 'Some Delta settings require attention.'

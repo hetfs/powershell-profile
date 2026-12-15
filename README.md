@@ -6,55 +6,69 @@
 
 ## HETFS LTD Edition
 
+**A consistent, modular, and developer-focused PowerShell environment.**
+
+[![PowerShell](https://img.shields.io/badge/PowerShell-7.0%2B-5391FE?logo=powershell&logoColor=white)](https://github.com/PowerShell/PowerShell)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)](#platform-support)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
+**Same workflow. Same muscle memory. Any OS.**
+
 </div>
-
-A modular PowerShell environment designed to provide a consistent, practical, and developer-focused command-line experience.
-
-The [`hetfs/powershell-profile`](https://github.com/hetfs/powershell-profile) repository provides:
-
-- A repository-managed PowerShell profile.
-- A setup script for installing the profile and supporting tools.
-- PowerShell productivity functions, aliases, and command-line integrations.
-- Separate Windows integration scripts for configuring supported tools.
-- Explicit customization points that keep personal settings separate from managed profile code.
-- Documentation for configuration ownership, installation, and customization.
-
-The project prioritizes maintainability, predictable behavior, and clear ownership of configuration files.
 
 ---
 
 ## Overview
 
-The repository contains three main areas of functionality.
+The [HETFS PowerShell Profile](https://github.com/hetfs/powershell-profile) repository provides a modular PowerShell environment for software engineering, DevOps, infrastructure management, and everyday command-line productivity.
+
+It combines a repository-managed profile with independent tool integrations, setup scripts, and explicit configuration ownership rules.
+
+### What the project provides
+
+- A modular, repository-managed PowerShell profile.
+- Setup scripts for installing the profile and supporting tools.
+- Productivity functions, aliases, and command-line integrations.
+- Dedicated configuration scripts for supported applications.
+- PowerShell customization points for personal settings.
+- Configuration ownership, safety, and idempotency policies.
+- Documentation for installation, configuration, and maintenance.
+
+The project prioritizes maintainability, predictable behavior, configuration ownership, and reproducible environments.
+
+## Architecture
+
+The repository has three primary areas of responsibility.
 
 | Area | Responsibility |
 |---|---|
-| PowerShell profile | Provides shell initialization, productivity commands, and supported customization hooks. |
-| Setup and installation | Downloads the managed profile, installs missing command-line tools, and configures selected system settings. |
-| Tool integrations | Provides individual scripts for configuring supported command-line applications and Windows-specific utilities. |
+| PowerShell profile | Shell initialization, productivity commands, aliases, and customization hooks. |
+| Setup and installation | Profile deployment, dependency installation, and selected system configuration. |
+| Tool integrations | Independent scripts for managing supported command-line applications and utilities. |
 
-The profile and its supporting scripts are maintained in the same repository, but each integration has a separate responsibility.
+Each tool integration has a defined responsibility and should manage only the configuration resources it owns.
 
 ## PowerShell Profile
 
-The repository-managed profile provides functions, aliases, and shell enhancements for everyday development and system administration.
+The repository-managed profile provides shell enhancements for everyday development and system administration.
 
 ### Features
 
-- **Modular profile organization:** Separates profile initialization and functionality into maintainable sections.
-- **PSReadLine integration:** Provides command-line editing, history, and prediction enhancements.
-- **Git productivity:** Includes shortcuts and helpers for common Git workflows.
-- **Directory navigation:** Supports zoxide integration and navigation helpers.
-- **File and directory utilities:** Provides convenience commands for common terminal operations.
-- **Process and system utilities:** Includes helpers for process management and system information.
+- **Modular organization:** Separates initialization and functionality into maintainable sections.
+- **PSReadLine integration:** Enhances command-line editing, history, and predictions.
+- **Git productivity:** Provides shortcuts and helpers for common Git workflows.
+- **Directory navigation:** Supports zoxide and navigation helpers.
+- **File utilities:** Provides convenience commands for common terminal operations.
+- **Process management:** Includes process and system information helpers.
 - **Customization hooks:** Supports documented variable and function overrides.
 - **Profile diagnostics:** Provides commands for inspecting profile status and troubleshooting configuration.
+- **Tool integrations:** Connects supported applications through dedicated configuration and launcher scripts.
 
-Optional tools and integrations depend on their availability and the relevant configuration scripts.
+Optional features depend on the availability of their respective applications and modules.
 
 ### Commands and Help
 
-Use the profile's help and diagnostic commands to discover available functionality:
+Use the profile's help and diagnostic commands to discover available functionality.
 
 ```powershell
 # Display profile help
@@ -70,7 +84,7 @@ Show-ProfileStatus
 Find-ProfileCommand -Name 'git'
 ```
 
-The available commands depend on the profile version and the tools installed on the system.
+The available commands depend on the profile version and installed tools.
 
 For the installed command-line tool inventory, see [PowerShell Profile Setup: Installed Tools](./docs/guides/tools/00-pwsh-profile-tools.md).
 
@@ -80,7 +94,9 @@ For the installed command-line tool inventory, see [PowerShell Profile Setup: In
 
 Personal configuration should remain separate from repository-managed profile files.
 
-**Do not edit the repository-managed `Microsoft.PowerShell_profile.ps1` directly.** Changes to managed files can be replaced by repository updates or the setup process.
+**Do not edit the repository-managed `Microsoft.PowerShell_profile.ps1` directly.**
+
+Changes to managed files may be replaced during repository updates or setup operations.
 
 There are two supported locations for personal customization.
 
@@ -104,11 +120,11 @@ Create `HETFSCustom.ps1` in the same directory as the current-host profile.
 
 The managed profile loads this file during initialization, before defining its core functions. This provides a separate location for supported variable and function overrides.
 
-The file is optional. The profile reports its resolved path and availability through `Get-ProfileStatus`.
+The file is optional. Its resolved path and availability are reported through `Get-ProfileStatus`.
 
 ### Supported Overrides
 
-The current profile exposes the following variable overrides:
+The current profile exposes the following variable overrides.
 
 | Variable | Purpose |
 |---|---|
@@ -119,7 +135,7 @@ The current profile exposes the following variable overrides:
 | `$show_help_Override` | Overrides the help display setting. |
 | `$EDITOR_Override` | Overrides the editor selection. |
 
-The following function overrides are supported:
+Supported function overrides:
 
 - `Debug-Message_Override`
 - `Update-Profile_Override`
@@ -127,9 +143,9 @@ The following function overrides are supported:
 - `Clear-Cache_Override`
 - `Set-PredictionSource_Override`
 
-Only these documented hooks should be treated as supported override points. Do not assume that similarly named functions or undocumented hooks are available.
+Only documented hooks should be treated as supported override points.
 
-Avoid calling the original function from inside its corresponding override unless the implementation explicitly supports that behavior. Otherwise, the call may resolve to the override again and cause recursion.
+Avoid calling an original function from inside its corresponding override unless the implementation explicitly supports that behavior. Otherwise, the call may resolve to the override again and cause recursion.
 
 For implementation details and examples, see the [HETFSCustom customization guide](./docs/architecture/HETFScustom.md).
 
@@ -140,12 +156,12 @@ For implementation details and examples, see the [HETFSCustom customization guid
 ### Requirements
 
 - Windows for the repository's main setup workflow.
-- PowerShell 7.0 or later, in accordance with the repository configuration policy.
+- PowerShell 7.0 or later.
 - Internet connectivity for downloading the profile and installing dependencies.
 - Administrator privileges for machine-wide configuration performed by the setup script.
 - WinGet for installing missing command-line tools.
 
-**Important:** The current `setup.ps1` header still declares Windows PowerShell 5.1 compatibility, while its platform validation uses `$IsWindows`, a PowerShell 7 variable. The script's declared runtime compatibility must be aligned with the repository's PowerShell 7+ policy.
+**Runtime compatibility:** The repository's policy requires PowerShell 7+. Ensure the `setup.ps1` compatibility declaration is aligned with that policy. Its use of `$IsWindows` also requires PowerShell 7.
 
 ### Installation
 
@@ -167,11 +183,11 @@ The setup script defines 15 WinGet package entries. It checks executable availab
 
 ### Existing Profile Warning
 
-The current setup implementation backs up an existing destination profile and then replaces it with the downloaded repository profile.
+The current setup implementation backs up an existing destination profile before replacing it with the downloaded repository profile.
 
-A backup does not establish ownership or permission to replace user-owned content. Review the existing profile before running setup if it contains personal configuration.
+A backup does not establish ownership or permission to replace user-owned content. Review an existing profile before running setup if it contains personal configuration.
 
-See the [Configuration Ownership, Safety, and Idempotency Policy](./docs/architecture/configuration-ownership.md) for the repository's required ownership rules.
+See the [Configuration Ownership, Safety, and Idempotency Policy](./docs/architecture/configuration-ownership.md) for the repository's ownership requirements.
 
 ---
 
@@ -188,7 +204,7 @@ Set-Location "$env:TEMP\powershell-profile"
 Run the setup script:
 
 ```powershell
-.\setup.ps1
+./setup.ps1
 ```
 
 Review the setup output and restart PowerShell when installation is complete.
@@ -199,11 +215,11 @@ The setup script is Windows-focused. The presence of cross-platform integration 
 
 ## Command-Line Tools
 
-The setup script defines the following 15 command-line tool packages:
+The setup script defines the following 15 command-line tool packages.
 
 | Category | Tools |
 |---|---|
-| Version control | Git, lazygit |
+| Version control | Git, LazyGit |
 | Download and transfer | Wget2, cURL |
 | Archive management | Tar |
 | Paging | less |
@@ -213,15 +229,114 @@ The setup script defines the following 15 command-line tool packages:
 | Shell prompt | Starship |
 | Privilege elevation | gsudo |
 
-Terminal-Icons is installed separately through PowerShell Gallery. Nerd Fonts have their own installer and are not part of `setup.ps1`.
+Terminal-Icons is installed separately through PowerShell Gallery.
+
+Nerd Fonts have their own installer and are not part of `setup.ps1`.
 
 For package identifiers, installation behavior, and implementation limitations, see the [installed tools guide](./docs/guides/tools/00-pwsh-profile-tools.md).
 
 ---
 
-## Windows Tool Integrations
+## Tool Integrations
 
-The repository provides individual scripts under `scripts/windows/`.
+Tool integrations are maintained independently from the core profile.
+
+Each integration should:
+
+- Define its configuration ownership.
+- Validate its inputs and target paths.
+- Preserve user-owned configuration.
+- Avoid unnecessary writes.
+- Support safe installation and removal.
+- Provide meaningful validation results.
+- Document its dependencies and platform requirements.
+
+### LazyGit
+
+<details>
+<summary>LazyGit integration details</summary>
+
+The HETFS LazyGit integration provides managed configuration deployment and a PowerShell launcher.
+
+**Repository files:**
+
+```text
+.config/
+└── lazygit/
+    └── hetfs.yml
+
+scripts/
+└── lazygit/
+    ├── lazygit-config.ps1
+    └── lazygit.ps1
+```
+
+**Configuration ownership:**
+
+| Resource | Owner |
+|---|---|
+| `hetfs.yml` | HETFS |
+| `config.yml` | User |
+| Repository-specific configuration | Repository |
+| Marked `lg` profile block | HETFS |
+| Profile content outside the managed block | User |
+
+The integration provides:
+
+- Catppuccin Mocha theme.
+- Configured editor integration.
+- Delta diff rendering.
+- Managed PowerShell `lg` launcher.
+- Configuration validation and lifecycle management.
+- Preservation of user-owned configuration.
+
+**Install or update:**
+
+```powershell
+./scripts/lazygit/lazygit-config.ps1 -Action Install
+```
+
+**Validate:**
+
+```powershell
+./scripts/lazygit/lazygit-config.ps1 -Action Test
+```
+
+**Preview changes:**
+
+```powershell
+./scripts/lazygit/lazygit-config.ps1 -Action Install -WhatIf
+```
+
+**Remove:**
+
+```powershell
+./scripts/lazygit/lazygit-config.ps1 -Action Remove
+```
+
+**Launch LazyGit:**
+
+```powershell
+lg
+```
+
+**Check the installed version:**
+
+```powershell
+lg --version
+```
+
+The `lg` function resolves the repository launcher through `HETFS_POWERSHELL_PROFILE_ROOT`, avoiding a hardcoded local repository path in the managed profile.
+
+The integration has passed configuration deployment, validation, profile integration, launcher, argument forwarding, theme, editor, Delta rendering, and interactive Git operation tests
+
+See the [LazyGit integration guide](./docs/guides/tools/lazygit.md) for architecture, configuration ownership, lifecycle management, and validation details.
+
+</details>
+
+### Windows Integrations
+
+The repository also provides dedicated scripts under `scripts/windows/`.
 
 | Script | Responsibility |
 |---|---|
@@ -235,12 +350,29 @@ The repository provides individual scripts under `scripts/windows/`.
 | `winutil.ps1` | WinUtil profile integration. |
 | `zoxide-config.ps1` | zoxide configuration integration. |
 
-These scripts have their own platform requirements, dependencies, and configuration responsibilities. Check each script before execution.
+These scripts have individual platform requirements, dependencies, and configuration responsibilities. Review each script before execution.
 
-Tool-specific documentation is available for:
+Available documentation includes:
 
 - [bat configuration](./docs/guides/tools/bat-config.md)
 - [fzf configuration](./docs/guides/tools/fzf-config.md)
+
+---
+
+## Platform Support
+
+The repository follows a PowerShell 7+ runtime policy.
+
+Platform support must be evaluated for each component rather than inferred from the presence of PowerShell scripts.
+
+| Component | Windows | Linux | macOS |
+|---|---|---|---|
+| Core PowerShell profile | Supported | Component-dependent | Component-dependent |
+| Main setup workflow | Supported | Not currently supported | Not currently supported |
+| LazyGit integration | Validated | Requires validation | Requires validation |
+| Windows-specific integrations | Supported | Not applicable | Not applicable |
+
+Cross-platform support is an implementation and testing requirement, not an automatic guarantee.
 
 ---
 
@@ -248,19 +380,19 @@ Tool-specific documentation is available for:
 
 The repository's directory layout and file organization are documented separately.
 
-See [`structure.md`](./structure.md) for the complete repository structure.
+See [STRUCTURE.md](./STRUCTURE.md) for the complete repository structure.
 
 ---
 
 ## Configuration Ownership
 
-The repository follows three configuration ownership categories:
+The repository follows three configuration ownership categories.
 
 1. **Installer-owned configuration files:** Files that an installer is authorized to create or replace under the applicable ownership rules.
 2. **Installer-managed profile sections:** Clearly marked sections within a profile that an integration may maintain without changing content outside their boundaries.
 3. **User-owned configuration:** Personal files and content that repository scripts must preserve.
 
-The ownership policy defines the requirements for installation, updates, removal, validation, and recovery.
+The ownership policy defines requirements for installation, updates, removal, validation, and recovery.
 
 Read the [Configuration Ownership, Safety, and Idempotency Policy](./docs/architecture/configuration-ownership.md) before creating or modifying an integration.
 
@@ -274,7 +406,7 @@ The project follows these principles:
 - **Modularity:** Profile functionality and tool integrations have distinct responsibilities.
 - **Idempotency:** Repeated configuration runs should avoid unnecessary changes.
 - **Safe modification:** Managed profile sections must not overwrite unrelated user content.
-- **Explicit dependencies:** Scripts should identify the tools and platform capabilities they require.
+- **Explicit dependencies:** Scripts should identify required tools and platform capabilities.
 - **Verifiable outcomes:** Installation and configuration results should be reported accurately.
 - **Maintainability:** Documentation and implementation should describe the same behavior.
 - **Cross-platform awareness:** Platform support must be declared and verified for each component.
@@ -287,13 +419,15 @@ These are project requirements and design goals. They should not be interpreted 
 
 | Document | Description |
 |---|---|
-| [`Contributing.md`](./Contributing.md) | Contribution workflow and repository conventions. |
-| [`configuration-ownership.md`](./docs/architecture/configuration-ownership.md) | Configuration ownership, safety, and idempotency policy. |
-| [`HETFScustom.md`](./docs/architecture/HETFScustom.md) | Personal profile customization and supported overrides. |
-| [`setup-profil-tools.md`](./docs/architecture/setup-profil-tools.md) | Setup and profile tools architecture documentation. |
-| [`00-pwsh-profile-tools.md`](./docs/guides/tools/00-pwsh-profile-tools.md) | Installed command-line tools and setup behavior. |
-| [`bat-config.md`](./docs/guides/tools/bat-config.md) | bat integration guide. |
-| [`fzf-config.md`](./docs/guides/tools/fzf-config.md) | fzf integration guide. |
+| [Contributing.md](./Contributing.md) | Contribution workflow and repository conventions. |
+| [configuration-ownership.md](./docs/architecture/configuration-ownership.md) | Configuration ownership, safety, and idempotency policy. |
+| [HETFScustom.md](./docs/architecture/HETFScustom.md) | Personal profile customization and supported overrides. |
+| [setup-profil-tools.md](./docs/architecture/setup-profil-tools.md) | Setup and profile tools architecture. |
+| [00-pwsh-profile-tools.md](./docs/guides/tools/00-pwsh-profile-tools.md) | Installed command-line tools and setup behavior. |
+| [lazygit.md](./docs/guides/tools/lazygit.md) | LazyGit integration, configuration ownership, and validation. |
+| [bat-config.md](./docs/guides/tools/bat-config.md) | bat integration guide. |
+| [fzf-config.md](./docs/guides/tools/fzf-config.md) | fzf integration guide. |
+| [STRUCTURE.md](./STRUCTURE.md) | Repository structure and file organization. |
 
 ---
 
@@ -308,6 +442,8 @@ Projects used or integrated by this repository include:
 - [Nerd Fonts](https://www.nerdfonts.com/)
 - [PSReadLine](https://github.com/PowerShell/PSReadLine)
 - [Terminal-Icons](https://github.com/devblackops/Terminal-Icons)
+- [LazyGit](https://github.com/jesseduffield/lazygit)
+- [Delta](https://github.com/dandavison/delta)
 - [Chris Titus Tech](https://github.com/ChrisTitusTech)
 
 ---
@@ -315,11 +451,17 @@ Projects used or integrated by this repository include:
 ## Support and Contributions
 
 - Report issues and request features through [GitHub Issues](https://github.com/hetfs/powershell-profile/issues).
-- Review the contribution requirements in [`Contributing.md`](./Contributing.md).
+- Review contribution requirements in [Contributing.md](./Contributing.md).
 - Use `Get-ProfileHelp` and `Get-ProfileStatus` for profile assistance and diagnostics.
 
 ---
 
 ## Happy PowerShelling!
 
+<div align="center">
+
 [![Star History Chart](https://api.star-history.com/svg?repos=hetfs/powershell-profile&legend=top-left)](https://www.star-history.com/#hetfs/powershell-profile&legend=top-left)
+
+**HETFS LTD. — Code for a Brighter Future**
+
+</div>
