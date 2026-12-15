@@ -13,16 +13,22 @@
     Configuration ownership:
       - hetfs.yml: HETFS-managed.
       - config.yml: User-owned.
+      - Other user configuration files: User-owned.
       - Repository-specific configuration: Repository-owned.
 
     Configuration loading:
-      - Uses LG_BASE_CONFIG_FILE when LazyGit advertises
-        --base-config-file support.
+      - Uses LG_BASE_CONFIG_FILE when LazyGit supports
+        --base-config-file.
+      - Combines explicit --base-config-file arguments with the
+        HETFS configuration and existing base configuration.
       - Falls back to LG_CONFIG_FILE on older versions.
       - Preserves existing user configuration files.
       - Preserves explicit --use-config-file arguments.
       - Loads the default config.yml when no user configuration
         override has been specified.
+
+    Configuration paths are validated before LazyGit starts.
+    Missing, invalid, or unreadable configuration files are rejected.
 
     Environment variables are changed only in the current process
     and restored after LazyGit exits.
@@ -36,13 +42,13 @@
     ./scripts/lazygit/lazygit.ps1
 
 .EXAMPLE
-    ./scripts/lazygit/lazygit.ps1 status
-
-.EXAMPLE
     ./scripts/lazygit/lazygit.ps1 --version
 
 .EXAMPLE
     ./scripts/lazygit/lazygit.ps1 --use-config-file=C:\custom\config.yml
+
+.EXAMPLE
+    ./scripts/lazygit/lazygit.ps1 --base-config-file=C:\custom\base.yml
 
 .NOTES
     Repository:
@@ -65,6 +71,7 @@ $ErrorActionPreference = 'Stop'
 # Constants
 # ============================================================================
 
+$script:ConfigurationRootName = '.config'
 $script:ConfigurationDirectoryName = 'lazygit'
 $script:ConfigurationFileName = 'hetfs.yml'
 $script:UserConfigurationFileName = 'config.yml'
@@ -128,9 +135,13 @@ function Get-LazyGitConfigurationPaths {
         throw 'The user home directory could not be determined.'
     }
 
-    $directory = Join-Path `
+    $configurationRoot = Join-Path `
         -Path $HOME `
-        -ChildPath ".config/$script:ConfigurationDirectoryName"
+        -ChildPath $script:ConfigurationRootName
+
+    $directory = Join-Path `
+        -Path $configurationRoot `
+        -ChildPath $script:ConfigurationDirectoryName
 
     $file = Join-Path `
         -Path $directory `
@@ -141,9 +152,10 @@ function Get-LazyGitConfigurationPaths {
         -ChildPath $script:UserConfigurationFileName
 
     [PSCustomObject]@{
-        Directory     = $directory
-        File          = $file
-        UserFile      = $userFile
+        ConfigurationRoot = $configurationRoot
+        Directory         = $directory
+        File              = $file
+        UserFile           = $userFile
     }
 }
 
@@ -152,6 +164,19 @@ function Assert-LazyGitConfiguration {
         [Parameter(Mandatory)]
         [PSCustomObject]$Paths
     )
+
+    if (
+        -not (
+            Test-Path `
+                -LiteralPath $Paths.ConfigurationRoot `
+                -PathType Container
+        )
+    ) {
+        throw "Configuration root not found: $($Paths.ConfigurationRoot)"
+    }
+
+    Assert-NotReparsePoint `
+        -LiteralPath $Paths.ConfigurationRoot
 
     if (
         -not (
@@ -197,6 +222,68 @@ function Assert-LazyGitConfiguration {
 
     if ($content -notmatch "(?m)^\s*$identifier\s*$") {
         throw 'The HETFS configuration ownership identifier is missing.'
+    }
+}
+
+function Assert-LazyGitConfigurationList {
+    param(
+        [AllowNull()]
+        [string]$ConfigurationList,
+
+        [Parameter(Mandatory)]
+        [string]$Source
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ConfigurationList)) {
+        return
+    }
+
+    $files = $ConfigurationList.Split(
+        ',',
+        [System.StringSplitOptions]::None
+    )
+
+    foreach ($file in $files) {
+        $file = $file.Trim()
+
+        if ([string]::IsNullOrWhiteSpace($file)) {
+            throw "$Source contains an empty configuration path."
+        }
+
+        if (
+            -not (
+                Test-Path `
+                    -LiteralPath $file `
+                    -PathType Leaf
+            )
+        ) {
+            throw (
+                "$Source references a configuration file that does not exist: " +
+                $file
+            )
+        }
+
+        $stream = $null
+
+        try {
+            $stream = [System.IO.File]::Open(
+                $file,
+                [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::Read,
+                [System.IO.FileShare]::ReadWrite
+            )
+        }
+        catch {
+            throw (
+                "$Source references an unreadable configuration file: " +
+                "$file. $($_.Exception.Message)"
+            )
+        }
+        finally {
+            if ($null -ne $stream) {
+                $stream.Dispose()
+            }
+        }
     }
 }
 
@@ -331,21 +418,126 @@ function Add-HetfsConfigurationToArguments {
         [string[]]$InputArguments,
 
         [Parameter(Mandatory)]
-        [string]$HetfsConfigurationPath
+        [string]$HetfsConfigurationPath,
+
+        [AllowNull()]
+        [string]$ExistingBaseConfiguration,
+
+        [switch]$SupportsBaseConfiguration,
+
+        [switch]$IncludeHetfs
     )
 
     $result = [System.Collections.Generic.List[string]]::new()
-    $configurationArgumentFound = $false
+
+    $userConfigurationArgumentFound = $false
+    $baseConfigurationArgumentFound = $false
+    $baseConfiguration = $null
 
     for ($index = 0; $index -lt $InputArguments.Count; $index++) {
         $argument = $InputArguments[$index]
 
+        # Preserve all arguments after the conventional option terminator.
+        if ($argument -eq '--') {
+            for (
+                $remainingIndex = $index;
+                $remainingIndex -lt $InputArguments.Count;
+                $remainingIndex++
+            ) {
+                $result.Add($InputArguments[$remainingIndex])
+            }
+
+            break
+        }
+
+        # Handle --base-config-file=PATH.
+        if ($argument -match '^(--base-config-file)=(.*)$') {
+            if (-not $SupportsBaseConfiguration) {
+                throw (
+                    '--base-config-file is not supported by this LazyGit version.'
+                )
+            }
+
+            if ($baseConfigurationArgumentFound) {
+                throw 'Multiple --base-config-file arguments are not supported.'
+            }
+
+            $existingConfiguration = $Matches[2]
+
+            if ([string]::IsNullOrWhiteSpace($existingConfiguration)) {
+                throw '--base-config-file requires a configuration path.'
+            }
+
+            $baseConfigurationArgumentFound = $true
+
+            $existingBaseFiles = @(
+                $ExistingBaseConfiguration
+                $existingConfiguration
+            ) |
+                Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_)
+                }
+
+            $baseConfiguration = Get-CombinedConfigurationList `
+                -HetfsConfigurationPath $HetfsConfigurationPath `
+                -ExistingConfiguration ($existingBaseFiles -join ',')
+
+            continue
+        }
+
+        # Handle --base-config-file PATH.
+        if ($argument -eq '--base-config-file') {
+            if (-not $SupportsBaseConfiguration) {
+                throw (
+                    '--base-config-file is not supported by this LazyGit version.'
+                )
+            }
+
+            if ($baseConfigurationArgumentFound) {
+                throw 'Multiple --base-config-file arguments are not supported.'
+            }
+
+            if (($index + 1) -ge $InputArguments.Count) {
+                throw '--base-config-file requires a configuration file path.'
+            }
+
+            $existingConfiguration = $InputArguments[$index + 1]
+
+            if (
+                [string]::IsNullOrWhiteSpace($existingConfiguration) -or
+                $existingConfiguration.StartsWith(
+                    '-',
+                    [System.StringComparison]::Ordinal
+                )
+            ) {
+                throw '--base-config-file requires a configuration file path.'
+            }
+
+            $baseConfigurationArgumentFound = $true
+            $index++
+
+            $existingBaseFiles = @(
+                $ExistingBaseConfiguration
+                $existingConfiguration
+            ) |
+                Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_)
+                }
+
+            $baseConfiguration = Get-CombinedConfigurationList `
+                -HetfsConfigurationPath $HetfsConfigurationPath `
+                -ExistingConfiguration ($existingBaseFiles -join ',')
+
+            continue
+        }
+
+        # Handle --use-config-file=PATH and -ucf=PATH.
         if ($argument -match '^(--use-config-file|-ucf)=(.*)$') {
-            if ($configurationArgumentFound) {
+            if ($userConfigurationArgumentFound) {
                 throw 'Multiple --use-config-file arguments are not supported.'
             }
 
-            $configurationArgumentFound = $true
+            $userConfigurationArgumentFound = $true
             $optionName = $Matches[1]
             $existingConfiguration = $Matches[2]
 
@@ -353,36 +545,62 @@ function Add-HetfsConfigurationToArguments {
                 throw "$optionName requires a configuration path."
             }
 
-            $combined = Get-CombinedConfigurationList `
-                -HetfsConfigurationPath $HetfsConfigurationPath `
-                -ExistingConfiguration $existingConfiguration
+            if ($IncludeHetfs) {
+                $combined = Get-CombinedConfigurationList `
+                    -HetfsConfigurationPath $HetfsConfigurationPath `
+                    -ExistingConfiguration $existingConfiguration
+            }
+            else {
+                $combined = $existingConfiguration
+            }
+
+            Assert-LazyGitConfigurationList `
+                -ConfigurationList $combined `
+                -Source $optionName
 
             $result.Add("$optionName=$combined")
             continue
         }
 
+        # Handle --use-config-file PATH and -ucf PATH.
         if ($argument -in @('--use-config-file', '-ucf')) {
-            if ($configurationArgumentFound) {
+            if ($userConfigurationArgumentFound) {
                 throw 'Multiple --use-config-file arguments are not supported.'
             }
 
+            $optionName = $argument
+
             if (($index + 1) -ge $InputArguments.Count) {
-                throw "$argument requires a configuration path."
+                throw "$optionName requires a configuration file path."
             }
 
-            $configurationArgumentFound = $true
-            $optionName = $argument
+            $existingConfiguration = $InputArguments[$index + 1]
+
+            if (
+                [string]::IsNullOrWhiteSpace($existingConfiguration) -or
+                $existingConfiguration.StartsWith(
+                    '-',
+                    [System.StringComparison]::Ordinal
+                )
+            ) {
+                throw "$optionName requires a configuration file path."
+            }
+
+            $userConfigurationArgumentFound = $true
             $index++
 
-            $existingConfiguration = $InputArguments[$index]
-
-            if ([string]::IsNullOrWhiteSpace($existingConfiguration)) {
-                throw "$optionName requires a configuration path."
+            if ($IncludeHetfs) {
+                $combined = Get-CombinedConfigurationList `
+                    -HetfsConfigurationPath $HetfsConfigurationPath `
+                    -ExistingConfiguration $existingConfiguration
+            }
+            else {
+                $combined = $existingConfiguration
             }
 
-            $combined = Get-CombinedConfigurationList `
-                -HetfsConfigurationPath $HetfsConfigurationPath `
-                -ExistingConfiguration $existingConfiguration
+            Assert-LazyGitConfigurationList `
+                -ConfigurationList $combined `
+                -Source $optionName
 
             $result.Add($optionName)
             $result.Add($combined)
@@ -392,9 +610,24 @@ function Add-HetfsConfigurationToArguments {
         $result.Add($argument)
     }
 
+    # Always compose the HETFS base layer when supported.
+    if ($SupportsBaseConfiguration -and -not $baseConfigurationArgumentFound) {
+        $baseConfiguration = Get-CombinedConfigurationList `
+            -HetfsConfigurationPath $HetfsConfigurationPath `
+            -ExistingConfiguration $ExistingBaseConfiguration
+    }
+
+    if ($SupportsBaseConfiguration) {
+        Assert-LazyGitConfigurationList `
+            -ConfigurationList $baseConfiguration `
+            -Source 'LG_BASE_CONFIG_FILE'
+    }
+
     [PSCustomObject]@{
-        Arguments = [string[]]$result.ToArray()
-        Found     = $configurationArgumentFound
+        Arguments      = [string[]]$result.ToArray()
+        UserConfigFound = $userConfigurationArgumentFound
+        BaseConfigFound = $baseConfigurationArgumentFound
+        BaseConfiguration = $baseConfiguration
     }
 }
 
@@ -444,26 +677,49 @@ try {
         -Executable $executable
 
     if ($supportsBaseConfiguration) {
-        # Newer LazyGit: use the dedicated base configuration layer.
-        $baseConfiguration = Get-CombinedConfigurationList `
-            -HetfsConfigurationPath $paths.File `
-            -ExistingConfiguration $originalBaseConfiguration
-
-        Set-ProcessEnvironmentVariable `
-            -Name 'LG_BASE_CONFIG_FILE' `
-            -Value $baseConfiguration
-
-        $baseConfigurationChanged = $true
-    }
-    else {
-        # Older LazyGit: compose the global configuration list.
+        # Modern LazyGit: compose the HETFS and additional base layers.
         $composedArguments = Add-HetfsConfigurationToArguments `
             -InputArguments $Arguments `
-            -HetfsConfigurationPath $paths.File
+            -HetfsConfigurationPath $paths.File `
+            -ExistingBaseConfiguration $originalBaseConfiguration `
+            -SupportsBaseConfiguration
 
         $Arguments = $composedArguments.Arguments
 
-        if (-not $composedArguments.Found) {
+        Set-ProcessEnvironmentVariable `
+            -Name 'LG_BASE_CONFIG_FILE' `
+            -Value $composedArguments.BaseConfiguration
+
+        $baseConfigurationChanged = $true
+
+        # Validate the active user configuration layer.
+        if (-not $composedArguments.UserConfigFound) {
+            if (-not [string]::IsNullOrWhiteSpace($originalUserConfiguration)) {
+                Assert-LazyGitConfigurationList `
+                    -ConfigurationList $originalUserConfiguration `
+                    -Source 'LG_CONFIG_FILE'
+            }
+            elseif (
+                Test-Path `
+                    -LiteralPath $paths.UserFile `
+                    -PathType Leaf
+            ) {
+                Assert-LazyGitConfigurationList `
+                    -ConfigurationList $paths.UserFile `
+                    -Source 'Default user configuration'
+            }
+        }
+    }
+    else {
+        # Older LazyGit: compose HETFS into the global configuration layer.
+        $composedArguments = Add-HetfsConfigurationToArguments `
+            -InputArguments $Arguments `
+            -HetfsConfigurationPath $paths.File `
+            -IncludeHetfs
+
+        $Arguments = $composedArguments.Arguments
+
+        if (-not $composedArguments.UserConfigFound) {
             # Preserve an explicitly configured user configuration list.
             $existingUserConfiguration = $originalUserConfiguration
 
@@ -487,6 +743,10 @@ try {
             $userConfiguration = Get-CombinedConfigurationList `
                 -HetfsConfigurationPath $paths.File `
                 -ExistingConfiguration $existingUserConfiguration
+
+            Assert-LazyGitConfigurationList `
+                -ConfigurationList $userConfiguration `
+                -Source 'LG_CONFIG_FILE'
 
             Set-ProcessEnvironmentVariable `
                 -Name 'LG_CONFIG_FILE' `
