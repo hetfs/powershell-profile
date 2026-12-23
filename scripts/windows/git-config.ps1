@@ -1,3 +1,4 @@
+
 #!/usr/bin/env pwsh
 #Requires -Version 7.0
 
@@ -533,6 +534,7 @@ function Get-GitAliasDefinitions {
 
         # Log operations
         l       = 'log'
+        gl      = 'log'
         lo      = 'log --oneline'
         lor     = 'log --oneline --reverse'
         lp      = 'log --patch'
@@ -540,6 +542,7 @@ function Get-GitAliasDefinitions {
         lto     = 'log --topo-order'
         lg      = "log --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit"
         ll      = "log --graph --decorate --pretty=format:'%C(yellow)%h%Creset -%C(auto)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset'"
+        gll     = "log --graph --decorate --pretty=format:'%C(yellow)%h%Creset -%C(auto)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset'"
         heads   = 'log --oneline --decorate'
 
         # File operations
