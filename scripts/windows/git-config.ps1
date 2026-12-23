@@ -77,7 +77,7 @@ if ($Reset -and $CheckOnly) {
 # Platform Validation
 # ============================================================
 
-if (-not $IsWindows) {
+if (-not $IsWindows -and -not $Help) {
     throw 'This bootstrap currently supports Windows only.'
 }
 
@@ -462,11 +462,9 @@ function Set-GitCoreConfiguration {
 # Git Aliases
 # ============================================================
 
-function Set-GitAliases {
+function Get-GitAliasDefinitions {
     [CmdletBinding()]
     param()
-
-    Write-GitInfo 'Configuring Git aliases...'
 
     $aliases = [ordered]@{
 
@@ -516,9 +514,9 @@ function Set-GitAliases {
         cpnx    = 'cherry-pick --no-commit -x'
 
         # Diff operations
-        d       = 'diff'
+        gd      = 'diff'
         dd      = 'diff'
-        dc      = 'diff --cached'
+        gdc     = 'diff --cached'
         ds      = 'diff --staged'
         dwd     = 'diff --word-diff'
 
@@ -646,14 +644,27 @@ function Set-GitAliases {
         whatis      = 'show --name-status'
     }
 
-    foreach ($alias in $aliases.GetEnumerator()) {
+    return $aliases
+}
+
+function Set-GitAliases {
+    [CmdletBinding()]
+    param()
+
+    Write-GitInfo 'Configuring Git aliases...'
+
+    $aliases = Get-GitAliasDefinitions
+
+    foreach ($gitAlias in $aliases.GetEnumerator()) {
         Set-GitConfig `
-            -Key "alias.$($alias.Key)" `
-            -Value $alias.Value
+            -Key "alias.$($gitAlias.Key)" `
+            -Value $gitAlias.Value
     }
 
-    # Remove only explicitly listed legacy aliases.
+    # Remove only explicitly managed legacy aliases.
     $legacyAliases = @(
+        'd',
+        'dc',
         'cleaner',
         'cleanest',
         'cleanout',
@@ -668,8 +679,8 @@ function Set-GitAliases {
         'exec'
     )
 
-    foreach ($alias in $legacyAliases) {
-        $null = Remove-GitConfig -Key "alias.$alias"
+    foreach ($gitAlias in $legacyAliases) {
+        $null = Remove-GitConfig -Key "alias.$gitAlias"
     }
 
     Write-GitSuccess "$($aliases.Count) Git aliases configured."
@@ -798,26 +809,21 @@ function Test-GitConfiguration {
         Write-Host "  Total aliases: $($configuredAliases.Count)"
     }
 
-    $requiredAliases = @(
-        's',
-        'aa',
-        'co',
-        'lg',
-        'dc',
-        'wip',
-        'uncommit',
-        'aliases'
-    )
+    $expectedAliases = Get-GitAliasDefinitions
 
-    foreach ($alias in $requiredAliases) {
-        $value = Get-GitConfig -Key "alias.$alias"
+    foreach ($gitAlias in $expectedAliases.GetEnumerator()) {
+        $actualValue = Get-GitConfig -Key "alias.$($gitAlias.Key)"
 
-        if ($null -eq $value) {
-            Write-Host "  alias.$alias = <not configured>" -ForegroundColor Yellow
+        if ($null -eq $actualValue) {
+            Write-Host "  alias.$($gitAlias.Key) = <not configured>" -ForegroundColor Yellow
+            $failed = $true
+        }
+        elseif ($actualValue -ne $gitAlias.Value) {
+            Write-Host "  alias.$($gitAlias.Key) = $actualValue (expected: $($gitAlias.Value))" -ForegroundColor Yellow
             $failed = $true
         }
         else {
-            Write-Host "  alias.$alias = $value"
+            Write-Host "  alias.$($gitAlias.Key) = $actualValue"
         }
     }
 
@@ -863,7 +869,8 @@ Parameters:
 Examples:
   git s                         Compact repository status
   git lg                        Graph log
-  git dc                        Staged changes
+  git gd                        Unstaged changes
+  git gdc                       Staged changes
   git co -b feature/new-feature Create a branch
   git ca                        Amend the previous commit
   git wip                       Stash current work
@@ -914,14 +921,16 @@ function Start-GitConfiguration {
     if (-not (Test-GitConfiguration)) {
         throw 'Git configuration completed with verification errors.'
     }
-   Write-GitSuccess 'Git configuration completed.'
+
+    Write-GitSuccess 'Git configuration completed.'
     Write-Host ''
 
     Write-GitInfo 'Useful commands:'
 
     Write-Host '  git s          Compact status'
     Write-Host '  git lg         Graph log'
-    Write-Host '  git dc         Staged changes'
+    Write-Host '  git gd         Unstaged changes'
+    Write-Host '  git gdc        Staged changes'
     Write-Host '  git co -b      Create a branch'
     Write-Host '  git ca         Amend previous commit'
     Write-Host '  git wip        Stash current work'
